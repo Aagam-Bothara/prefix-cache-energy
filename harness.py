@@ -25,7 +25,10 @@ Options for the gap experiments (off by default, so earlier runs are reproduced 
               like the RAG workload's documents; every one gets its own warm-up
   --trace     sweep and replay: sample the energy counter, power and SM clock every this
               many seconds, written to <csv>_trace.csv, to see the power between requests
-With any of them on, sweep rows gain think, prefixes and window_id columns, and every
+  --source    sweep: random (default) and/or text. text takes the shared prefixes from real
+              documents in --text-file (a make_workloads.py JSONL, same tokenizer as the
+              model), since power depends partly on the numbers being multiplied
+With any of them on, sweep rows gain think, prefixes, source and window_id columns, and every
 request's timing goes to <csv>_requests.jsonl, so write those runs to a new CSV.
 
 Example (cache-on server):  python harness.py sweep --modes miss,hit --L 0,512,2048,8192
@@ -171,6 +174,27 @@ def shared_prefix(L, seed):
     return [rng.randint(RAND_LO, RAND_HI) for _ in range(L)]
 
 
+def text_pool(path):
+    # Real-text tokens for --source text: every distinct prompt in a workload file, one after
+    # another. Prompts with the same first 300 tokens share a document, so only one is kept.
+    pool, seen = [], set()
+    with open(path) as f:
+        for line in f:
+            ids = json.loads(line)["input_ids"]
+            if tuple(ids[:300]) not in seen:
+                seen.add(tuple(ids[:300]))
+                pool += ids
+    return pool
+
+
+def text_prefix(pool, L, seed):
+    # Same seeding as shared_prefix, so a given L and seed always picks the same stretch of text.
+    if L > len(pool):
+        raise ValueError(f"--text-file has {len(pool)} tokens, fewer than L={L}")
+    start = random.Random(seed * 100_003 + L).randrange(len(pool) - L + 1)
+    return pool[start:start + L]
+
+
 def build_prompt(mode, prefix, suffix_len, rng, req_id):
     # The radix cache matches from the first token onward, so whatever has to differ between
     # requests must differ at the very first token where it starts. Random filler isn't
@@ -240,10 +264,14 @@ async def flush_cache(session, url):
 
 
 # ----------------------------------------------------------------------------- one window
-async def run_window(args, meter, mode, L, out_tokens, conc, rep, idle_w, think=0.0, n_prefixes=1):
+async def run_window(args, meter, mode, L, out_tokens, conc, rep, idle_w, think=0.0, n_prefixes=1,
+                     source="random"):
     rng = random.Random(time.time_ns())
     # Prefix 0 is the one earlier runs used, so --prefixes 1 changes nothing.
-    prefixes = [shared_prefix(L, args.seed + 7919 * k) for k in range(n_prefixes)]
+    if source == "text":
+        prefixes = [text_prefix(args.pool, L, args.seed + 7919 * k) for k in range(n_prefixes)]
+    else:
+        prefixes = [shared_prefix(L, args.seed + 7919 * k) for k in range(n_prefixes)]
     no_total_timeout = aiohttp.ClientTimeout(total=None, sock_read=900)  # long windows are normal
     tracer = Tracer(meter, args.trace) if args.trace else None
     log = []
@@ -332,7 +360,7 @@ async def run_window(args, meter, mode, L, out_tokens, conc, rep, idle_w, think=
         "other_procs": state_after["other_procs"],
     }
     if args.gap_columns:
-        row.update({"think": think, "prefixes": n_prefixes, "window_id": f"{time.time_ns()}"})
+        row.update({"think": think, "prefixes": n_prefixes, "source": source, "window_id": f"{time.time_ns()}"})
     return row, log, trace
 
 
@@ -450,7 +478,7 @@ def save_details(csv_path, window_id, log, trace):
 
 def print_row(i, total, row):
     warn = "   <-- cache mismatch, don't use this window" if row["cache_mismatches"] else ""
-    gaps = f"think={row['think']:g} p={row['prefixes']:<3}" if "think" in row else ""
+    gaps = f"think={row['think']:g} p={row['prefixes']:<3}{row['source'][:4]} " if "think" in row else ""
     print(f"[{i}/{total}] {row['mode']:>4} L={row['L']:<5} out={row['out']:<4} c={row['conc']:<3} {gaps}"
           f"rep={row['rep']}  n={row['n_requests']:<5} {row['seconds']:>6.1f}s  "
           f"{row['active_j_per_req']:.4f} J/req  cached {row['min_cached']}..{row['max_cached']}{warn}",
@@ -525,9 +553,17 @@ def main():
     p.add_argument("--think", default="0", help="sweep: seconds each client pauses after a response")
     p.add_argument("--prefixes", default="1", help="sweep: number of distinct shared prefixes")
     p.add_argument("--trace", type=float, default=0, help="sample power every this many seconds (0 = off)")
+    p.add_argument("--source", default="random", help="sweep: random and/or text prefixes")
+    p.add_argument("--text-file", help="sweep: workload JSONL whose prompts supply --source text prefixes")
     args = p.parse_args()
+    sources = args.source.split(",")
+    if "text" in sources:
+        if not args.text_file:
+            p.error("--source text needs --text-file")
+        args.pool = text_pool(args.text_file)
     # Extra columns only when a gap option is used, so appending to an older CSV still works.
-    args.gap_columns = float_list(args.think) != [0] or int_list(args.prefixes) != [1] or args.trace > 0
+    args.gap_columns = (float_list(args.think) != [0] or int_list(args.prefixes) != [1] or args.trace > 0
+                        or sources != ["random"])
 
     global BACKEND
     BACKEND = args.backend
@@ -571,20 +607,21 @@ def main():
                   f"{row['active_j_per_req']:.3f} J/req", flush=True)
         return
 
-    windows = [(m, L, o, c, th, n, r)
+    windows = [(m, L, o, c, th, n, s, r)
                for m in modes for L in int_list(args.L) for o in int_list(args.out)
                for c in int_list(args.conc) for th in float_list(args.think)
-               for n in int_list(args.prefixes) for r in range(args.repeats)
+               for n in int_list(args.prefixes) for s in sources for r in range(args.repeats)
                if not (m == "hit" and L == 0)        # with no prefix, hit and miss are the same run
-               and not (n > 1 and L == 0)]           # and there's nothing to have several of
+               and not (n > 1 and L == 0)            # and there's nothing to have several of
+               and not (s == "text" and L == 0)]     # or to take from text
     # Shuffled so slow drift (the GPU warming up over an hour, say) spreads across all
     # conditions instead of landing on whichever one happened to run last.
     random.Random(args.seed).shuffle(windows)
     print(f"{len(windows)} windows -> {args.csv}", flush=True)
 
-    for i, (mode, L, out_tokens, conc, think, n_prefixes, rep) in enumerate(windows, 1):
+    for i, (mode, L, out_tokens, conc, think, n_prefixes, source, rep) in enumerate(windows, 1):
         row, log, trace = asyncio.run(run_window(args, meter, mode, L, out_tokens, conc, rep, idle_w,
-                                                 think, n_prefixes))
+                                                 think, n_prefixes, source))
         save_row(args.csv, row)
         if args.gap_columns:
             save_details(args.csv, row["window_id"], log, trace)

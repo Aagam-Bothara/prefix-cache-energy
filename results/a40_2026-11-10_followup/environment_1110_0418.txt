@@ -1,0 +1,6 @@
+Tue Nov 10 04:18:13 UTC 2026
+name, uuid, driver_version, power.limit [W], memory.total [MiB]
+NVIDIA A40, GPU-ce38a9fe-0b81-4efc-70d9-c5af58f953f2, 595.91.07, 300.00 W, 46068 MiB
+| NVIDIA-SMI 595.91.07              Driver Version: 595.91.07      CUDA Version: 13.2     |
+sglang 0.5.21
+ff35cf4f0974

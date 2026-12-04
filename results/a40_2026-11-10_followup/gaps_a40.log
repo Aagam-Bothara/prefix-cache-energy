@@ -1,0 +1,44 @@
+== cache on == 04:18:14
+miss L=8192: cached_tokens = [0, 0, 0, 0, 0], expected 0 -> PASS
+ hit warm-up: cached_tokens = 0 (should be 0)
+ hit L=8192: cached_tokens = [8192, 8192, 8192, 8192, 8192], expected 8192 -> PASS
+measuring idle power for 60s, don't send requests...
+idle check: counter 113.68 W vs power reading 115.62 W
+idle: 113.68 W on NVIDIA A40
+idle: 113.68 W on NVIDIA A40
+3 windows -> results_a40_ref.csv
+[1/3] miss L=2048  out=1    c=1   rep=0  n=95      30.2s  58.3398 J/req  cached 0..0
+[2/3] miss L=2048  out=1    c=1   rep=2  n=94      30.2s  59.0701 J/req  cached 0..0
+[3/3] miss L=2048  out=1    c=1   rep=1  n=93      30.0s  59.3277 J/req  cached 0..0
+idle: 113.68 W on NVIDIA A40
+3 windows -> results_a40.csv
+[1/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=0  n=93      30.2s  59.5868 J/req  cached 0..0
+[2/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=2  n=93      30.3s  59.7422 J/req  cached 0..0
+[3/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=1  n=93      30.3s  59.7634 J/req  cached 0..0
+TRACE_CHECK_DONE 04:25:26
+idle: 113.68 W on NVIDIA A40
+21 windows -> results_a40.csv
+[1/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=1  n=27      30.0s  119.6763 J/req  cached 5440..5440
+[2/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=1  n=10      56.2s  142.7038 J/req  cached 5440..5440
+[3/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=2  n=12      31.4s  110.6674 J/req  cached 5440..5440
+[4/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=2  n=19      30.6s  106.3691 J/req  cached 5440..5440
+[5/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=0  n=48      30.1s  104.3824 J/req  cached 5440..5440
+[6/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=0  n=10      56.2s  127.9371 J/req  cached 5440..5440
+[7/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=2  n=28      31.1s  105.0724 J/req  cached 5440..5440
+[8/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=2  n=48      30.1s  105.0539 J/req  cached 5440..5440
+[9/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=0  n=43      30.5s  108.9137 J/req  cached 5440..5440
+[10/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=0  n=28      31.1s  113.2736 J/req  cached 5440..5440
+[11/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=2  n=43      30.5s  108.3920 J/req  cached 5440..5440
+[12/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=1  n=35      30.2s  112.8702 J/req  cached 5440..5440
+[13/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=1  n=43      30.6s  110.1735 J/req  cached 5440..5440
+[14/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=2  n=10      56.2s  139.5908 J/req  cached 5440..5440
+[15/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=0  n=35      30.1s  104.9643 J/req  cached 5440..5440
+[16/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=0  n=12      31.3s  115.0588 J/req  cached 5440..5440
+[17/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=1  n=12      31.4s  110.7316 J/req  cached 5440..5440
+[18/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=2  n=35      30.2s  105.2382 J/req  cached 5440..5440
+[19/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=1  n=48      30.1s  106.7203 J/req  cached 5440..5440
+[20/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=1  n=19      30.7s  117.7581 J/req  cached 5440..5440
+[21/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=0  n=19      30.6s  113.0073 J/req  cached 5440..5440
+DECAY_DONE 04:38:27
+ALL_DONE 04:38:27
+SESSION_DONE

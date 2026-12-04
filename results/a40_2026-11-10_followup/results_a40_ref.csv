@@ -1,0 +1,4 @@
+time,host,gpu,tag,mode,L,suffix,out,conc,rep,n_requests,cache_mismatches,min_cached,max_cached,seconds,total_j,idle_w,active_j,active_j_per_req,total_j_per_req,warmup_active_j,sm_mhz_start,sm_mhz_end,temp_start,temp_end,power_limit_w,other_procs
+2026-11-10 04:22:45,ff35cf4f0974,NVIDIA A40,reference,miss,2048,64,1,1,0,95,0,0,0,30.245,8980.569,113.68,5542.284,58.33983,94.53231,52.8367,1740,1470,50,67,300.0,0
+2026-11-10 04:23:17,ff35cf4f0974,NVIDIA A40,reference,miss,2048,64,1,1,2,94,0,0,0,30.204,8986.162,113.68,5552.589,59.07009,95.59747,50.8591,1740,1455,61,71,300.0,0
+2026-11-10 04:23:49,ff35cf4f0974,NVIDIA A40,reference,miss,2048,64,1,1,1,93,0,0,0,30.041,8932.559,113.68,5517.48,59.32774,96.04902,39.9047,1740,1410,65,73,300.0,0

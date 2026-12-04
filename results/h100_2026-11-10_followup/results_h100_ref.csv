@@ -1,0 +1,4 @@
+time,host,gpu,tag,mode,L,suffix,out,conc,rep,n_requests,cache_mismatches,min_cached,max_cached,seconds,total_j,idle_w,active_j,active_j_per_req,total_j_per_req,warmup_active_j,sm_mhz_start,sm_mhz_end,temp_start,temp_end,power_limit_w,other_procs
+2026-11-10 04:28:36,808577d34f83,NVIDIA H100 80GB HBM3,reference,miss,2048,64,1,1,0,517,0,0,0,30.014,20653.607,124.33,16921.964,32.73107,39.94895,-8.7281,1980,1575,32,56,700.0,0
+2026-11-10 04:29:08,808577d34f83,NVIDIA H100 80GB HBM3,reference,miss,2048,64,1,1,2,516,0,0,0,30.041,20739.726,124.33,17004.766,32.95497,40.19327,-8.434,1980,1575,42,60,700.0,0
+2026-11-10 04:29:39,808577d34f83,NVIDIA H100 80GB HBM3,reference,miss,2048,64,1,1,1,516,0,0,0,30.052,20685.742,124.33,16949.421,32.84771,40.08865,32.5116,1980,1635,44,59,700.0,0

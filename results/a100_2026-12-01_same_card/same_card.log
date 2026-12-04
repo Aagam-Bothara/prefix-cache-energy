@@ -1,0 +1,69 @@
+Wed Dec  2 00:04:28 UTC 2026
+name, uuid, driver_version, power.limit [W], memory.total [MiB]
+NVIDIA A100-SXM4-80GB, GPU-00833278-0528-720f-37ab-1e2d03cc04a1, 595.112.07, 400.00 W, 81920 MiB
+== A. synthetic bursts, GPU otherwise empty == 00:04:28
+NVIDIA A100-SXM4-80GB (limit 400.0 W): deep idle 83.2 W at 1140 MHz; clock lock refused; polled every 55.1 ms
+  burst        0.3 s x8:  +27.6 W above idle at 0.3-1.0 s,   +0.2 W once settled; hold  27.4 W, half-way at 1.95 s,  49.4 J; clock 1408 -> 1140 MHz
+  burst        1.0 s x8:  +29.2 W above idle at 0.3-1.0 s,   +0.8 W once settled; hold  28.4 W, half-way at 1.85 s,  46.3 J; clock 1410 -> 1140 MHz
+== server up == 00:07:31
+miss L=8192: cached_tokens = [0, 0, 0, 0, 0], expected 0 -> PASS
+ hit warm-up: cached_tokens = 0 (should be 0)
+ hit L=8192: cached_tokens = [8192, 8192, 8192, 8192, 8192], expected 8192 -> PASS
+measuring idle power for 60s, don't send requests...
+idle check: counter 84.23 W vs power reading 84.39 W
+idle: 84.23 W on NVIDIA A100-SXM4-80GB
+idle with server loaded: 84.23 W
+71012 MiB, 1140 MHz, 83.55 W
+== B. synthetic bursts with the idle server loaded == 00:11:13
+NVIDIA A100-SXM4-80GB (limit 400.0 W): deep idle 82.4 W at 1140 MHz; clock lock refused; polled every 55.0 ms
+  burst        0.3 s x8:  +28.5 W above idle at 0.3-1.0 s,   -0.4 W once settled; hold  28.9 W, half-way at 1.95 s,  50.4 J; clock 1410 -> 1140 MHz
+  burst        1.0 s x8:  +28.0 W above idle at 0.3-1.0 s,   +0.5 W once settled; hold  27.4 W, half-way at 1.85 s,  48.0 J; clock 1410 -> 1140 MHz
+== C. SGLang pause sweep == 00:14:14
+idle: 84.23 W on NVIDIA A100-SXM4-80GB
+21 windows -> results_same_card.csv
+[1/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=1  n=42      30.7s  67.1082 J/req  cached 5440..5440
+[2/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=1  n=10      52.4s  96.3375 J/req  cached 5440..5440
+[3/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=2  n=14      31.4s  87.2350 J/req  cached 5440..5440
+[4/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=2  n=25      30.8s  80.2563 J/req  cached 5440..5440
+[5/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=0  n=130     30.1s  55.0204 J/req  cached 5440..5440
+[6/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=0  n=10      52.5s  96.0839 J/req  cached 5440..5440
+[7/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=2  n=42      30.7s  67.3028 J/req  cached 5440..5440
+[8/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=2  n=130     30.2s  55.8648 J/req  cached 5440..5440
+[9/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=0  n=92      30.3s  59.1778 J/req  cached 5440..5440
+[10/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=0  n=42      30.7s  68.6458 J/req  cached 5440..5440
+[11/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=2  n=92      30.3s  58.3413 J/req  cached 5440..5440
+[12/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=1  n=63      30.2s  61.8817 J/req  cached 5440..5440
+[13/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=1  n=92      30.1s  58.1073 J/req  cached 5440..5440
+[14/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=2  n=10      52.5s  85.5634 J/req  cached 5440..5440
+[15/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=0  n=63      30.2s  61.2149 J/req  cached 5440..5440
+[16/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=0  n=14      31.4s  89.7981 J/req  cached 5440..5440
+[17/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=1  n=14      31.4s  91.7874 J/req  cached 5440..5440
+[18/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=2  n=63      30.1s  62.4816 J/req  cached 5440..5440
+[19/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=1  n=130     30.1s  57.0637 J/req  cached 5440..5440
+[20/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=1  n=25      30.8s  87.7666 J/req  cached 5440..5440
+[21/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=0  n=25      30.7s  86.4390 J/req  cached 5440..5440
+C_DONE 00:26:47
+== D. server with CUDA_DISABLE_PERF_BOOST=1 == 00:27:07
+measuring idle power for 60s, don't send requests...
+idle check: counter 63.71 W vs power reading 63.75 W
+idle: 63.71 W on NVIDIA A100-SXM4-80GB
+idle with server loaded, boost disabled: 63.71 W
+70880 MiB, 210 MHz, 63.41 W
+idle: 63.71 W on NVIDIA A100-SXM4-80GB
+15 windows -> results_same_card_noboost.csv
+[1/15]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=1  n=130     30.4s  60.0988 J/req  cached 5440..5440
+[2/15]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=1  n=14      31.6s  135.4516 J/req  cached 5440..5440
+[3/15]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=0  n=14      31.7s  133.4031 J/req  cached 5440..5440
+[4/15]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=2  n=42      30.6s  82.7121 J/req  cached 5440..5440
+[5/15]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=2  n=14      31.7s  134.7837 J/req  cached 5440..5440
+[6/15]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=2  n=130     30.1s  60.5485 J/req  cached 5440..5440
+[7/15]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=0  n=42      30.6s  83.6944 J/req  cached 5440..5440
+[8/15]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=1  n=25      30.7s  106.8904 J/req  cached 5440..5440
+[9/15]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=2  n=25      30.8s  106.4457 J/req  cached 5440..5440
+[10/15]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=1  n=42      30.6s  82.7924 J/req  cached 5440..5440
+[11/15]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=0  n=130     30.1s  60.9527 J/req  cached 5440..5440
+[12/15]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=2  n=10      53.7s  157.3750 J/req  cached 5440..5440
+[13/15]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=0  n=10      54.0s  153.1727 J/req  cached 5440..5440
+[14/15]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=0  n=25      30.7s  107.5169 J/req  cached 5440..5440
+[15/15]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=1  n=10      53.9s  151.5050 J/req  cached 5440..5440
+ALL_DONE 00:39:24

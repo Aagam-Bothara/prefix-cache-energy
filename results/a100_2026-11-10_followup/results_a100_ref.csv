@@ -1,0 +1,4 @@
+time,host,gpu,tag,mode,L,suffix,out,conc,rep,n_requests,cache_mismatches,min_cached,max_cached,seconds,total_j,idle_w,active_j,active_j_per_req,total_j_per_req,warmup_active_j,sm_mhz_start,sm_mhz_end,temp_start,temp_end,power_limit_w,other_procs
+2026-11-10 04:26:26,20b861b7e784,NVIDIA A100-SXM4-80GB,reference,miss,2048,64,1,1,0,207,0,0,0,30.039,11914.762,87.49,9286.688,44.86323,57.55924,33.5456,1260,1290,29,53,400.0,0
+2026-11-10 04:26:58,20b861b7e784,NVIDIA A100-SXM4-80GB,reference,miss,2048,64,1,1,2,207,0,0,0,30.122,11970.266,87.49,9334.893,45.0961,57.82737,48.4884,1410,1275,39,54,400.0,0
+2026-11-10 04:27:30,20b861b7e784,NVIDIA A100-SXM4-80GB,reference,miss,2048,64,1,1,1,207,0,0,0,30.117,11967.937,87.49,9332.979,45.08685,57.81612,46.7409,1410,1290,40,54,400.0,0

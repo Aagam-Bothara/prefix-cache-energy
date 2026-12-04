@@ -9,6 +9,8 @@ optionally the power trace next to it (`--trace`).
               fit_accounting.py takes (--gap-w P --gap-s T), from three or more think values
   2x2         prefix-count effect without pauses, pause effect with one prefix, and their
               interaction, when the CSV has exactly two think values and two prefix counts
+  text        with --source random,text in the sweep: energy per request and D with real-text
+              prefixes vs random token IDs, same conditions
   decay       from the trace: power above idle during quiet stretches (no request in flight),
               binned by time since the GPU last went quiet. Power comes from differencing
               the energy counter, so it is only as sharp as the counter's update interval.
@@ -27,7 +29,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from analyze import saved, saved_ci
+from analyze import discount, discount_ci, saved, saved_ci
 
 mean = statistics.fmean
 BINS = [0, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, float("inf")]
@@ -78,6 +80,33 @@ def gap_report(rows):
             print(f"    {name:<24} {saved(x, y):+.3f} [{lo:+.3f}, {hi:+.3f}]  ({100 * saved(x, y) / mean(y):+.1f}%)")
         inter = mean(d) - mean(b) - mean(c) + mean(a)
         print(f"    {'interaction':<24} {inter:+.3f}")
+
+
+def source_report(rows):
+    # Real-text vs random-token prefixes (--source), same conditions otherwise. L=0 has no
+    # prefix to take from text, so its random windows are the floor of D for both.
+    cells = defaultdict(list)   # (source, mode, L, out, conc) -> active J/request per window
+    for r in rows:
+        cells[(r["source"], r["mode"], int(r["L"]), int(r["out"]), int(r["conc"]))].append(float(r["active_j_per_req"]))
+    print("real text vs random token IDs  (J/request, text - random [95% CI])")
+    for out, conc in sorted({k[3:] for k in cells}):
+        floor = cells.get(("random", "miss", 0, out, conc))
+        print(f"  out={out} c={conc}")
+        for L in sorted({k[2] for k in cells if k[3:] == (out, conc) and k[2] > 0}):
+            line = f"    L={L:<5}"
+            for mode in ("miss", "hit"):
+                t, r = cells.get(("text", mode, L, out, conc)), cells.get(("random", mode, L, out, conc))
+                if t and r:
+                    lo, hi = saved_ci(t, r)
+                    line += (f"  {mode} {mean(r):.2f} -> {mean(t):.2f} J ({100 * saved(t, r) / mean(r):+.1f}%"
+                             f" [{100 * lo / mean(r):+.1f}, {100 * hi / mean(r):+.1f}])")
+            print(line)
+            if floor:
+                for src in ("random", "text"):
+                    m, h = cells.get((src, "miss", L, out, conc)), cells.get((src, "hit", L, out, conc))
+                    if m and h:
+                        d_lo, d_hi = discount_ci(m, h, floor)
+                        print(f"      D {src:<6} {discount(m, h, floor):.3f} [{d_lo:.3f}, {d_hi:.3f}]")
 
 
 def hold_fit(points):
@@ -193,6 +222,9 @@ def main():
     p.add_argument("--tag", default="", help="comma-separated tags to keep, e.g. 2x2 (default: all)")
     args = p.parse_args()
     rows = load_windows(args.csv, set(filter(None, args.tag.split(","))))
+    if rows and len({r.get("source", "random") for r in rows}) > 1:
+        source_report(rows)
+        rows = [r for r in rows if r["source"] == "random"]   # the gap reports are about random prompts
     if rows and "think" in rows[0]:
         gap_report(rows)
     if args.trace:

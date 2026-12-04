@@ -1,0 +1,78 @@
+% Draft sections for the final report (due Tue Dec 8, 11:59 pm CT; at most 12 pages excluding references). Same IEEEtran style as midterm_report.tex.
+% Every number below comes from the project's own runs; the analysis commands are in the
+% comments. Bibliography entries at the end are new ones to merge into the final report's list.
+
+\section{Related Work}
+\label{sec:related}
+\textbf{Energy of LLM inference.} Samsi et al.~\cite{samsi} benchmark LLaMA inference energy on V100 and A100 GPUs. Zine et al.~\cite{zine} and PrefixBench~\cite{prefixbench} compare vLLM configurations, including prefix caching, but compare cache settings rather than separating the cost of reuse from the cost of an enabled cache, which is what RQ1 does.
+
+\textbf{Power management for serving.} Patel et al.~\cite{patel} characterize LLM power and evaluate frequency locking and power capping for oversubscribing inference clusters. DynamoLLM~\cite{dynamollm} reconfigures instance count, parallelism, and GPU frequency to meet latency targets at lower energy, and throttLL'eM~\cite{throttllem} lowers GPU frequency per iteration. throttLL'eM argues that LLM inference ``rarely reach[es] idle states,'' so race-to-idle cannot help. That holds for long generations; Section~\ref{sec:hold} shows that short RAG and agent requests at 1 request/s leave the GPU quiet for 38--72\% of the time, and that this quiet time is not free. Wilkins et al.~\cite{wilkins} model serving power as transitions among prefill, decode, and idle states but do not measure what happens right after a transition to idle.
+
+\textbf{GPU power telemetry.} Yang et al.~\cite{yang} show that on A100 and H100 GPUs the reported power averages only the last 25\,ms of every 100\,ms, so power sampling sees 25\% of the runtime. Our traces show the same 100\,ms update period. This project reads the cumulative energy counter instead and averages over windows of at least 30\,s, but whether the counter shares the 25\% sampling is not documented; Section~\ref{sec:hold} lists this as a limitation. Velicka et al.~\cite{velicka} measure A100 frequency changes at 5--16\,ms on average (worst case under 25\,ms), so the 1.4\,s hold reported below is a driver policy, not a hardware limit.
+
+\section{Power Between Requests}
+\label{sec:hold}
+% Data: results/a100_2026-11-10_gaps (run_gaps.sh). Analysis:
+%   python analyze_gaps.py <csv> --tag decay-rag,decay-agent --trace   (hold fit, decay)
+%   python analyze_gaps.py <csv> --tag 2x2
+%   python analyze_gaps.py <csv>_replay.csv --trace
+\textbf{Question.} The midterm left one discrepancy: every cache-aware model underpredicted RAG replays at 1 request/s by 19--30\%. Two explanations fit: RAG reuses many cached documents while the synthetic \textsc{Hit} windows reuse one, or the GPU draws power between requests that closed-loop training windows never contain.
+
+\textbf{Method.} Three additions to the harness, all off by default: a pause after each response (\texttt{--think}), several Zipf-weighted shared prefixes with one warm-up each (\texttt{--prefixes}), and a 20\,ms trace of the energy counter, power reading, and SM clock (\texttt{--trace}). Tracing changed the reference window's energy by 0.1\%. One A100 session (400\,W) ran, for both models: pauses of 0--5\,s after RAG-shaped requests (5{,}440 cached prefix tokens, 21 output tokens) and agent-shaped ones (3{,}040, 73), 3 windows each; a $2\times2$ of 1 vs.\ 20 prefixes and no pause vs.\ 0.7\,s, 4 windows each; and traced replays of the RAG and agent workloads at 1 request/s. All 128 windows matched their expected \texttt{cached\_tokens}.
+
+\textbf{The GPU holds power after each request.} After a request finishes, power drops within about 0.2\,s from about 330\,W to about 115\,W, roughly 30\,W above the 85\,W idle baseline, and stays there at the full 1410\,MHz clock. Between 1.5 and 2\,s after the last request it falls to idle at about 1160\,MHz. Fitting ``a quiet stretch of $g$ seconds costs $P\min(g,T)$'' to the pause sweeps gives $P=29.8$\,W [29.0, 30.8] and $T=1.36$\,s [1.28, 1.44] on Qwen2.5, and $P=29.3$\,W [28.1, 30.7] and $T=1.35$\,s [1.27, 1.43] on Qwen3 (bootstrap 95\% CIs), at most about 40\,J per gap. RAG-shaped and agent-shaped requests give the same fit.
+
+\textbf{Why the net cost stops near 40\,J.} Integrating the trace over a pause of 2\,s or more gives about 55\,J above idle, more than the 40\,J the pause adds to a request. The difference is in the next request. After a pause long enough for the clocks to start dropping, the next request runs at about 1{,}200\,MHz on average instead of 1{,}410\,MHz. It takes the same 0.23\,s, since a request with 5{,}440 cached tokens and 21 output tokens is memory-bound, but uses about 15\,J less (45 vs.\ 61\,J on Qwen2.5, 51 vs.\ 66\,J on Qwen3). The fitted $T$ is therefore an effective duration for the net cost of a pause, which is what accounting needs; the hold itself lasts 1.5--2\,s.
+
+\textbf{Many prefixes do not matter.} In the $2\times2$, 20 cached prefixes instead of one changed energy per request by $+0.04$\,J [$-0.40$, $+0.47$] on Qwen2.5 and $+0.15$\,J [$-0.42$, $+0.71$] on Qwen3. A 0.7\,s pause added $+21.1$\,J [18.9, 23.2] and $+20.9$\,J [18.2, 23.5], about a third of the request's 61\,J, with no interaction. The many-documents explanation is ruled out.
+
+\textbf{The replays.} At 1 request/s, the RAG replay left the GPU quiet for 72\% of the time (257 of 357\,s, Qwen2.5), holding 12{,}677\,J above idle, about 35\,J per request; the agent replay was quiet 38\% of the time, about 20\,J per request. The midterm's unexplained energy was about 30 and 19\,J per request.
+
+\textbf{Accounting with a gap term.} Adding $P\min(g,T)$ for each quiet stretch of a replay window, with $P$ and $T$ from the pause sweeps only, changes held-out error as in Table~\ref{tab:gap}. RAG at 1 request/s falls from 28--30\% to 8--9\% on Qwen2.5 and from 19--20\% to about 2\% on Qwen3. Pricing's midterm lead disappears: it was offsetting the missing gap energy. With the gap term, explicit and pricing tie on Qwen2.5 ($+0.3$ points, $p=0.49$) and explicit beats pricing on Qwen3 ($-5.7$ points, $p=0.016$); both are exploratory comparisons. Cache-unaware gets worse, since it already overpredicted.
+% python fit_accounting.py <Qwen2.5 CSVs> --load-term --heldout ... --gap-w 29.8 --gap-s 1.36
+% python fit_accounting.py --model qwen3-8b <Qwen3 CSVs> --load-term --heldout ... --gap-w 29.3 --gap-s 1.35
+
+\begin{table}[t]
+\caption{Held-out mean absolute error without and with the gap term (36 replay windows per model).}
+\label{tab:gap}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{Qwen2.5-7B} & \multicolumn{2}{c}{Qwen3-8B} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Variant & without & with & without & with \\
+\midrule
+cache-unaware ($b=a$)   & 29.2\% & 34.3\% & 38.9\% & 43.6\% \\
+pricing ($b=0.1a$)      & 7.0\%  & 4.8\%  & 7.6\%  & 9.5\% \\
+FLOP-informed           & 9.3\%  & 4.2\%  & 6.1\%  & 3.6\% \\
+explicit ($a$, $b$ fit) & 10.3\% & 5.2\%  & 6.4\%  & 3.9\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Card-to-card variation.} The Nov 10 session replayed the same RAG and agent windows (fixed arrivals, 1 request/s) that the Oct 29 held-out runs used on two other A100s. Identical windows differed by $-7.2$ to $+8.1$\,J per request, 2--5\%. Most of the Oct 29 Qwen3 agent windows ran on a card that used 6--8\,J per request less on exactly those windows, which explains why the gap term overpredicts them (mean $+3.3\%$). Any model fitted on one card has an error floor of a few percent on another.
+
+\textbf{What it means for serving.} For one RAG request served alone (61\,J and 0.23\,s back to back), the measured hold gives $E(\lambda) = 60.6 + 29.8\min(1/\lambda - 0.229,\,1.36)$\,J at $\lambda$ evenly spaced requests per second. Below about 0.6 requests/s every request pays the full 40\,J, about a third of the 114\,J its cached document saves; above about 4.4 requests/s the next request arrives before the GPU goes quiet and the tax disappears.
+
+\textbf{Follow-up runs.} % results/{a100,h100,a40}_2026-11-10_followup (run_gaps.sh with STAGES), Qwen2.5-7B only.
+A second session ran three pods at once, each on a card not used before: an A100 (400\,W), an H100 SXM (700\,W), and an A40 (300\,W). All windows matched their expected \texttt{cached\_tokens}. On the H100, SGLang's DeepGEMM JIT needs a newer CUDA compiler than the pod image has, so it was disabled; a bf16 model does not use it.
+
+\textbf{The rate test.} On the new A100, the RAG workload was replayed at 0.5, 1, 2, and 3 requests/s (3 windows each, 84--87\% of prompt tokens cached). Measured energy fell from 114\,J per request at 0.5/s to 91, 74, and 64\,J. Explicit accounting without the gap term underpredicts by 39, 24, 11, and 5\%; with the gap term fitted on the other A100's pause sweeps (29.8\,W, 1.36\,s), it predicts 110, 91, 73, and 64\,J, a mean error of 1.6\% (FLOP-informed: 1.6\%; pricing: 13.1\%; cache-unaware: 62.7\%). The model, the gap term, and the test windows come from three different sessions and two different cards. % python fit_accounting.py <Qwen2.5 CSVs> --load-term --heldout results/a100_2026-11-10_followup/results_a100_replay.csv --gap-w 29.8 --gap-s 1.36
+
+\textbf{The hold on a second A100.} The new card's pause sweeps give $P=29.9$\,W [28.0, 31.7] and $T=1.41$\,s [1.29, 1.53], against 29.8\,W and 1.36\,s on the first; its reference window ran 2\% lower (44.9--45.1 vs.\ 45.7--46.2\,J), in line with the card-to-card variation above.
+
+\textbf{Other GPUs have no hold, but idle higher.} The H100 idled at 124\,W and the A40 at 114\,W, both at their maximum SM clock (1{,}980 and 1{,}740\,MHz), and neither lowered its clock between requests. On the H100, power returned to the idle level within about 0.2\,s of a request, and a pause of up to 5\,s added at most 1.7\,J; the gap-term fit is indistinguishable from zero. The A40 sat a near-constant 7\,W above its idle reading through every pause with no decay, which looks like the idle baseline drifting as the card warmed rather than a hold. The A100's hold is the cost of its deeper idle state (85\,W at about 1{,}160\,MHz), which it enters only after 1.5--2\,s of quiet; the H100 and A40 skip the toll but pay a higher floor all the time. The gap term is therefore a per-GPU constant, like the other energy constants. Back to back, the same RAG request cost 45\,J on the H100, 61\,J on the A100, and 105\,J on the A40.
+
+\textbf{Real text vs.\ random token IDs.} On the new A100, prefixes taken from the RAG workload's LongBench documents were interleaved with random-ID prefixes in one shuffled sweep (miss and hit; $L\in\{2048, 8192\}$ with out 1, and $L=8192$ with out 128 at $c{=}4$; 3 windows each). Energy per request differed by at most 0.6\% (every CI within about $\pm1.5\%$), and $D$ was identical (0.996 vs.\ 0.996 at $L{=}8192$, out 1; 0.960 vs.\ 0.958 at out 128). Random token IDs do not bias the results.
+
+\textbf{Limitations.} The hold was traced on two A100s; the H100 and A40 showed none, but their behaviour may depend on driver or provider settings, and clocks cannot be locked on a rented pod. Active energy subtracts a deep-idle baseline measured after 60\,s of rest, so the hold counts as work caused by serving; charging it to requests is a definitional choice. The energy counter and both power readings update every 100\,ms on the A100 (the ``instant'' reading equals the regular one, while on the H100 the regular reading is a 1\,s average), so the first 0.1\,s after a request is smeared and is left out of the hold estimates. The rate test covers one workload served without batching across concurrent streams beyond what the replay produces.
+
+% ---------------------------------------------------------------- new bibliography entries
+% \bibitem{samsi} S. Samsi \emph{et al.}, ``From words to watts: Benchmarking the energy costs of large language model inference,'' in \emph{Proc. IEEE HPEC}, 2023.
+% \bibitem{patel} P. Patel, E. Choukse, C. Zhang, \'I. Goiri, B. Warrier, N. Mahalingam, and R. Bianchini, ``Characterizing power management opportunities for LLMs in the cloud,'' in \emph{Proc. ASPLOS}, 2024.
+% \bibitem{dynamollm} J. Stojkovic, C. Zhang, \'I. Goiri, J. Torrellas, and E. Choukse, ``DynamoLLM: Designing LLM inference clusters for performance and energy efficiency,'' in \emph{Proc. HPCA}, 2025.
+% \bibitem{throttllem} A. K. Kakolyris, D. Masouros, P. Vavaroutsos, S. Xydis, and D. Soudris, ``throttLL'eM: Predictive GPU throttling for energy efficient LLM inference serving,'' arXiv:2408.05235v2, 2025.
+% \bibitem{wilkins} G. Wilkins, F. Kazhamiaka, and R. Rajagopal, ``From servers to sites: Compositional power trace generation of LLM inference for infrastructure planning,'' arXiv:2603.18383, 2026.
+% \bibitem{yang} Z. Yang, K. Adamek, and W. Armour, ``Part-time power measurements: nvidia-smi's lack of attention,'' arXiv:2312.02741v3, 2024.
+% \bibitem{velicka} D. Velicka, O. Vysocky, and L. Riha, ``Methodology for GPU frequency switching latency measurement,'' arXiv:2502.20075, 2025.

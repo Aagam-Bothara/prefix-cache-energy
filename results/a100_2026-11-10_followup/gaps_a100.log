@@ -1,0 +1,122 @@
+== cache on == 04:22:24
+miss L=8192: cached_tokens = [0, 0, 0, 0, 0], expected 0 -> PASS
+ hit warm-up: cached_tokens = 0 (should be 0)
+ hit L=8192: cached_tokens = [8192, 8192, 8192, 8192, 8192], expected 8192 -> PASS
+measuring idle power for 60s, don't send requests...
+idle check: counter 87.49 W vs power reading 87.78 W
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+3 windows -> results_a100_ref.csv
+[1/3] miss L=2048  out=1    c=1   rep=0  n=207     30.0s  44.8632 J/req  cached 0..0
+[2/3] miss L=2048  out=1    c=1   rep=2  n=207     30.1s  45.0961 J/req  cached 0..0
+[3/3] miss L=2048  out=1    c=1   rep=1  n=207     30.1s  45.0868 J/req  cached 0..0
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+3 windows -> results_a100.csv
+[1/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=0  n=207     30.1s  45.0859 J/req  cached 0..0
+[2/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=2  n=207     30.1s  45.0845 J/req  cached 0..0
+[3/3] miss L=2048  out=1    c=1   think=0 p=1  rand rep=1  n=207     30.1s  45.1071 J/req  cached 0..0
+TRACE_CHECK_DONE 04:29:06
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+21 windows -> results_a100.csv
+[1/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=1  n=42      30.6s  72.4851 J/req  cached 5440..5440
+[2/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=1  n=10      52.4s  98.6472 J/req  cached 5440..5440
+[3/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=2  n=14      31.3s  100.1368 J/req  cached 5440..5440
+[4/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=2  n=25      30.7s  89.5660 J/req  cached 5440..5440
+[5/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=0  n=131     30.2s  57.0294 J/req  cached 5440..5440
+[6/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=0  n=10      52.4s  102.8607 J/req  cached 5440..5440
+[7/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=2  n=42      30.6s  73.7003 J/req  cached 5440..5440
+[8/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=2  n=131     30.2s  56.9010 J/req  cached 5440..5440
+[9/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=0  n=92      30.1s  60.1459 J/req  cached 5440..5440
+[10/21]  hit L=5440  out=21   c=1   think=0.5 p=1  rand rep=0  n=42      30.6s  70.5072 J/req  cached 5440..5440
+[11/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=2  n=92      30.1s  59.2848 J/req  cached 5440..5440
+[12/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=1  n=63      30.0s  64.4085 J/req  cached 5440..5440
+[13/21]  hit L=5440  out=21   c=1   think=0.1 p=1  rand rep=1  n=92      30.0s  58.8991 J/req  cached 5440..5440
+[14/21]  hit L=5440  out=21   c=1   think=5 p=1  rand rep=2  n=10      52.4s  102.2720 J/req  cached 5440..5440
+[15/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=0  n=63      30.1s  64.2504 J/req  cached 5440..5440
+[16/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=0  n=14      31.3s  100.3794 J/req  cached 5440..5440
+[17/21]  hit L=5440  out=21   c=1   think=2 p=1  rand rep=1  n=14      31.3s  100.8590 J/req  cached 5440..5440
+[18/21]  hit L=5440  out=21   c=1   think=0.25 p=1  rand rep=2  n=63      30.1s  64.5043 J/req  cached 5440..5440
+[19/21]  hit L=5440  out=21   c=1   think=0 p=1  rand rep=1  n=131     30.2s  56.7554 J/req  cached 5440..5440
+[20/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=1  n=25      30.7s  89.3979 J/req  cached 5440..5440
+[21/21]  hit L=5440  out=21   c=1   think=1 p=1  rand rep=0  n=25      30.7s  90.1488 J/req  cached 5440..5440
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+15 windows -> results_a100.csv
+[1/15]  hit L=3040  out=73   c=1   think=0 p=1  rand rep=1  n=40      30.1s  184.9211 J/req  cached 3040..3040
+[2/15]  hit L=3040  out=73   c=1   think=1 p=1  rand rep=1  n=18      31.5s  214.4535 J/req  cached 3040..3040
+[3/15]  hit L=3040  out=73   c=1   think=1 p=1  rand rep=0  n=18      31.5s  210.0507 J/req  cached 3040..3040
+[4/15]  hit L=3040  out=73   c=1   think=0.25 p=1  rand rep=2  n=31      31.0s  191.8419 J/req  cached 3040..3040
+[5/15]  hit L=3040  out=73   c=1   think=1 p=1  rand rep=2  n=18      31.5s  212.2224 J/req  cached 3040..3040
+[6/15]  hit L=3040  out=73   c=1   think=0 p=1  rand rep=2  n=40      30.1s  184.8426 J/req  cached 3040..3040
+[7/15]  hit L=3040  out=73   c=1   think=0.25 p=1  rand rep=0  n=31      31.0s  193.2920 J/req  cached 3040..3040
+[8/15]  hit L=3040  out=73   c=1   think=0.5 p=1  rand rep=1  n=25      31.2s  200.5326 J/req  cached 3040..3040
+[9/15]  hit L=3040  out=73   c=1   think=0.5 p=1  rand rep=2  n=25      31.2s  200.1677 J/req  cached 3040..3040
+[10/15]  hit L=3040  out=73   c=1   think=0.25 p=1  rand rep=1  n=31      31.0s  193.0494 J/req  cached 3040..3040
+[11/15]  hit L=3040  out=73   c=1   think=0 p=1  rand rep=0  n=40      30.1s  185.8670 J/req  cached 3040..3040
+[12/15]  hit L=3040  out=73   c=1   think=2 p=1  rand rep=2  n=11      30.4s  221.4838 J/req  cached 3040..3040
+[13/15]  hit L=3040  out=73   c=1   think=2 p=1  rand rep=0  n=11      30.4s  220.7501 J/req  cached 3040..3040
+[14/15]  hit L=3040  out=73   c=1   think=0.5 p=1  rand rep=0  n=25      31.2s  199.2232 J/req  cached 3040..3040
+[15/15]  hit L=3040  out=73   c=1   think=2 p=1  rand rep=1  n=11      30.4s  228.5086 J/req  cached 3040..3040
+DECAY_DONE 04:49:57
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+27 windows -> results_a100_text.csv
+[1/27] miss L=2048  out=1    c=1   think=0 p=1  rand rep=0  n=207     30.1s  45.0081 J/req  cached 0..0
+[2/27] miss L=8192  out=1    c=1   think=0 p=1  text rep=2  n=55      30.1s  169.2828 J/req  cached 0..0
+[3/27] miss L=8192  out=1    c=1   think=0 p=1  rand rep=1  n=55      30.1s  169.6204 J/req  cached 0..0
+[4/27]  hit L=2048  out=1    c=1   think=0 p=1  rand rep=2  n=1159    30.0s  6.3192 J/req  cached 2048..2048
+[5/27] miss L=2048  out=1    c=1   think=0 p=1  rand rep=2  n=207     30.1s  45.1037 J/req  cached 0..0
+[6/27] miss L=0     out=1    c=1   think=0 p=1  rand rep=0  n=1241    30.0s  6.0447 J/req  cached 0..0
+[7/27] miss L=2048  out=1    c=1   think=0 p=1  text rep=1  n=207     30.1s  45.1889 J/req  cached 0..0
+[8/27]  hit L=8192  out=1    c=1   think=0 p=1  rand rep=0  n=1115    30.0s  6.8012 J/req  cached 8192..8192
+[9/27]  hit L=2048  out=1    c=1   think=0 p=1  text rep=1  n=1164    30.0s  6.3641 J/req  cached 2048..2048
+[10/27]  hit L=2048  out=1    c=1   think=0 p=1  text rep=0  n=1162    30.0s  6.3933 J/req  cached 2048..2048
+[11/27]  hit L=8192  out=1    c=1   think=0 p=1  rand rep=2  n=1113    30.0s  6.8122 J/req  cached 8192..8192
+[12/27]  hit L=8192  out=1    c=1   think=0 p=1  text rep=1  n=1113    30.0s  6.8042 J/req  cached 8192..8192
+[13/27] miss L=2048  out=1    c=1   think=0 p=1  rand rep=1  n=207     30.1s  45.1493 J/req  cached 0..0
+[14/27] miss L=0     out=1    c=1   think=0 p=1  rand rep=2  n=1243    30.0s  6.0929 J/req  cached 0..0
+[15/27]  hit L=8192  out=1    c=1   think=0 p=1  rand rep=1  n=1113    30.0s  6.8103 J/req  cached 8192..8192
+[16/27] miss L=2048  out=1    c=1   think=0 p=1  text rep=0  n=207     30.1s  45.1921 J/req  cached 0..0
+[17/27] miss L=8192  out=1    c=1   think=0 p=1  rand rep=2  n=55      30.1s  169.7595 J/req  cached 0..0
+[18/27]  hit L=2048  out=1    c=1   think=0 p=1  text rep=2  n=1165    30.0s  6.3992 J/req  cached 2048..2048
+[19/27] miss L=8192  out=1    c=1   think=0 p=1  rand rep=0  n=55      30.1s  169.3900 J/req  cached 0..0
+[20/27]  hit L=8192  out=1    c=1   think=0 p=1  text rep=2  n=1112    30.0s  6.7949 J/req  cached 8192..8192
+[21/27]  hit L=2048  out=1    c=1   think=0 p=1  rand rep=0  n=1164    30.0s  6.3459 J/req  cached 2048..2048
+[22/27]  hit L=2048  out=1    c=1   think=0 p=1  rand rep=1  n=1163    30.0s  6.3734 J/req  cached 2048..2048
+[23/27] miss L=2048  out=1    c=1   think=0 p=1  text rep=2  n=207     30.1s  45.1487 J/req  cached 0..0
+[24/27] miss L=0     out=1    c=1   think=0 p=1  rand rep=1  n=1243    30.0s  6.1038 J/req  cached 0..0
+[25/27] miss L=8192  out=1    c=1   think=0 p=1  text rep=1  n=55      30.1s  169.1471 J/req  cached 0..0
+[26/27]  hit L=8192  out=1    c=1   think=0 p=1  text rep=0  n=1112    30.0s  6.8059 J/req  cached 8192..8192
+[27/27] miss L=8192  out=1    c=1   think=0 p=1  text rep=0  n=55      30.1s  169.1045 J/req  cached 0..0
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+15 windows -> results_a100_text.csv
+[1/15] miss L=0     out=128  c=4   think=0 p=1  rand rep=1  n=96      31.2s  82.1067 J/req  cached 0..0
+[2/15]  hit L=8192  out=128  c=4   think=0 p=1  rand rep=1  n=88      30.6s  89.1162 J/req  cached 8192..8192
+[3/15]  hit L=8192  out=128  c=4   think=0 p=1  rand rep=0  n=88      30.6s  88.9833 J/req  cached 8192..8192
+[4/15] miss L=8192  out=128  c=4   think=0 p=1  rand rep=2  n=36      32.3s  259.2499 J/req  cached 0..0
+[5/15]  hit L=8192  out=128  c=4   think=0 p=1  rand rep=2  n=88      30.6s  89.2172 J/req  cached 8192..8192
+[6/15] miss L=0     out=128  c=4   think=0 p=1  rand rep=2  n=96      31.1s  81.9512 J/req  cached 0..0
+[7/15] miss L=8192  out=128  c=4   think=0 p=1  rand rep=0  n=36      32.3s  259.3648 J/req  cached 0..0
+[8/15] miss L=8192  out=128  c=4   think=0 p=1  text rep=1  n=36      32.3s  260.2702 J/req  cached 0..0
+[9/15] miss L=8192  out=128  c=4   think=0 p=1  text rep=2  n=36      32.3s  260.1567 J/req  cached 0..0
+[10/15] miss L=8192  out=128  c=4   think=0 p=1  rand rep=1  n=36      32.3s  259.7209 J/req  cached 0..0
+[11/15] miss L=0     out=128  c=4   think=0 p=1  rand rep=0  n=96      31.1s  82.1027 J/req  cached 0..0
+[12/15]  hit L=8192  out=128  c=4   think=0 p=1  text rep=2  n=88      30.6s  89.6891 J/req  cached 8192..8192
+[13/15]  hit L=8192  out=128  c=4   think=0 p=1  text rep=0  n=88      30.6s  89.6549 J/req  cached 8192..8192
+[14/15] miss L=8192  out=128  c=4   think=0 p=1  text rep=0  n=36      32.3s  259.4381 J/req  cached 0..0
+[15/15]  hit L=8192  out=128  c=4   think=0 p=1  text rep=1  n=88      30.6s  89.2644 J/req  cached 8192..8192
+TEXT_DONE 05:13:00
+idle: 87.49 W on NVIDIA A100-SXM4-80GB
+12 replay windows -> results_a100_replay.csv, requests -> results_a100_replay_requests.jsonl
+[1/12]      rag w=0   fixed 1/s  n=120   119.2s  hit 87%  90.906 J/req
+[2/12]      rag w=2   fixed 1/s  n=120   119.2s  hit 85%  86.236 J/req
+[3/12]      rag w=2   fixed 0.5/s  n=120   238.2s  hit 85%  110.221 J/req
+[4/12]      rag w=1   fixed 1/s  n=120   119.2s  hit 84%  96.402 J/req
+[5/12]      rag w=2   fixed 2/s  n=120    59.7s  hit 85%  71.304 J/req
+[6/12]      rag w=0   fixed 2/s  n=120    59.7s  hit 87%  72.793 J/req
+[7/12]      rag w=0   fixed 3/s  n=120    39.9s  hit 87%  63.375 J/req
+[8/12]      rag w=1   fixed 3/s  n=120    39.9s  hit 84%  67.194 J/req
+[9/12]      rag w=1   fixed 0.5/s  n=120   238.2s  hit 84%  121.605 J/req
+[10/12]      rag w=0   fixed 0.5/s  n=120   238.2s  hit 87%  110.153 J/req
+[11/12]      rag w=2   fixed 3/s  n=120    39.9s  hit 85%  61.589 J/req
+[12/12]      rag w=1   fixed 2/s  n=120    59.7s  hit 84%  78.237 J/req
+ALL_DONE 05:36:13
+SESSION_DONE
