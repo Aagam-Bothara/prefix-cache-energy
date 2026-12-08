@@ -378,7 +378,7 @@ def fig_d_decay():
     print("\n[d] power decay after a request (decay-rag, think = 5 s windows)")
     if missing(*[m["sweep"] for m in MODELS.values()]):
         return
-    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(COL, 3.0), sharex=True, layout="constrained",
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(COL, 2.6), sharex=True, layout="constrained",
                                   gridspec_kw={"height_ratios": [2.3, 1]})
     ymax = 125
     for j, key in enumerate(MODELS):
@@ -458,7 +458,7 @@ def fig_f_2x2():
     print("\n[f] 2x2: prefixes x pause (RAG-shaped, L 5440, out 21)")
     if missing(*[m["sweep"] for m in MODELS.values()]):
         return
-    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(COL, 3.4), layout="constrained",
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(COL, 2.85), layout="constrained",
                                   gridspec_kw={"height_ratios": [1.35, 1]})
     order = [(1, 0.0), (20, 0.0), (1, 0.7), (20, 0.7)]
     x = np.arange(4)
@@ -721,7 +721,7 @@ def fig_j_gpus():
         return
     # A100s first, and the card whose sweeps gave the gap-term constants (not a follow-up) as card 1
     sweeps.sort(key=lambda p: (gpu_of(p) != "A100", "followup" in p, p))
-    fig, ax = plt.subplots(figsize=(COL, 3.2), layout="constrained")
+    fig, ax = plt.subplots(figsize=(COL, 2.7), layout="constrained")
     g = np.linspace(0, 5.2, 400)
     handles, labels = [], []
     card = defaultdict(int)
@@ -969,9 +969,46 @@ def diag_accounting():
     save(fig, "diagram_accounting")
 
 
+def fig_m_motivation():
+    """The introduction's example: one RAG request (5,440-token document, 21 output tokens) in three
+    situations. The request itself is the measured back-to-back hit; reading the document is the
+    fitted cost of a fresh token times its length; the waiting GPU is Eq. 3 at one request per second."""
+    print("\n[m] motivating example (Qwen2.5-7B, RAG-shaped request)")
+    m = MODELS["qwen2.5"]
+    if missing(m["sweep"]):
+        return
+    L, a_fresh, service_s, rate = 5440, 0.0209, 0.229, 1.0      # tokens, J per fresh token (RQ2 fit), s, req/s
+    hit = mean(float(r["active_j_per_req"]) for r in ag.load_windows(m["sweep"], {"decay-rag"})
+               if float(r["think"]) == 0.0)
+    read = a_fresh * L
+    wait = m["gap_w"] * min(1.0 / rate - service_s, m["gap_s"])
+    rows = [("Document read\nfrom scratch", hit, read, 0.0),
+            ("Document cached,\nrequests back to back", hit, 0.0, 0.0),
+            ("Document cached,\none request per second", hit, 0.0, wait)]
+    fig, ax = plt.subplots(figsize=(COL, 1.45), layout="constrained")
+    c_req, c_read, c_wait = m["color"], GREY, "#e9a35f"
+    for i, (label, e_req, e_read, e_wait) in enumerate(rows):
+        y = len(rows) - 1 - i
+        ax.barh(y, e_req, 0.62, color=c_req, zorder=3)
+        ax.barh(y, e_read, 0.62, left=e_req, color=c_read, zorder=3)
+        ax.barh(y, e_wait, 0.62, left=e_req, color=c_wait, zorder=3)
+        total = e_req + e_read + e_wait
+        ax.text(total + 3, y, f"{total:.0f} J", va="center", fontsize=7.5, weight="bold")
+        print(f"  {label.replace(chr(10), ' '):45s} {total:6.1f} J  (request {e_req:.1f}, read {e_read:.1f}, wait {e_wait:.1f})")
+    ax.set_yticks(range(len(rows)), [r[0] for r in rows][::-1], fontsize=7)
+    ax.set_xlim(0, 205)
+    ax.set_xlabel("GPU energy for the same request (J)")
+    ax.grid(axis="y", visible=False)
+    ax.tick_params(axis="y", length=0)
+    handles = [Rectangle((0, 0), 1, 1, color=c) for c in (c_req, c_read, c_wait)]
+    ax.legend(handles, ["the request itself", "reading the document", "GPU waiting"], loc="lower right",
+              handlelength=0.9, handleheight=0.9, fontsize=6.5, borderaxespad=0.2)
+    save(fig, "fig_m_motivation")
+
+
 FIGURES = {"a": fig_a_discount, "b": fig_b_heldout_variants, "c": fig_c_heldout_groups, "d": fig_d_decay,
            "e": fig_e_gap_cost, "f": fig_f_2x2, "g": fig_g_trace, "h": fig_h_rate, "i": fig_i_text,
-           "j": fig_j_gpus, "k": fig_k_rate_test, "conditions": diag_conditions, "pipeline": diag_pipeline, "accounting": diag_accounting}
+           "j": fig_j_gpus, "k": fig_k_rate_test, "m": fig_m_motivation, "conditions": diag_conditions, "pipeline": diag_pipeline, "accounting": diag_accounting}
 
 
 def main():

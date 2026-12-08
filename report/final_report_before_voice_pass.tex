@@ -1,0 +1,515 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+% With pdfLaTeX, IEEEtran sets Times itself. With XeTeX or LuaTeX (e.g. tectonic) that font is
+% missing and every style falls back to one upright face, so bold, italic and small capitals
+% disappear. Load the Times-like TeX Gyre fonts there instead.
+\usepackage{iftex}
+\ifPDFTeX\else
+  \usepackage{fontspec}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+    ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures=TeX]
+  \setsansfont{texgyreheros}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+    ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures=TeX]
+  \setmonofont{texgyrecursor}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+    ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\fi
+
+% Final report, CS555 (due Tue Dec 8, 11:59 pm CT; at most 12 pages excluding references).
+% Built from midterm_report.tex and final_drafts.tex. Every number comes from the project's own
+% runs under results/; the analysis commands are in the comments next to the text that uses them.
+% Figures: python make_figures.py   (writes report/figures/*.pdf)
+
+\begin{document}
+
+\title{Is a Cached Token Worth It? Measuring the Energy Discount of Prefix Caching in LLM Serving}
+
+\author{\IEEEauthorblockN{Aagam Sachin Bothara}
+\IEEEauthorblockA{Department of Computer Science, University of Illinois Chicago\\
+aboth@uic.edu}}
+
+\maketitle
+
+\begin{abstract}
+LLM serving engines reuse the attention state of prompt prefixes shared across requests, and API pricing commonly charges a cached input token about 10\% of a fresh one. Is a cached token worth as much in energy as its price suggests? This paper measures it on A100 GPUs running SGLang, over more than 460{,}000 requests. The answer is yes, with three qualifications. A cached prefix token costs under 0.4\% of the GPU energy of a recomputed one (under 1\% on 14B and 32B models), and enabling the cache costs nothing measurable when nothing is reused. First, how much of a request that saves depends on the length of the output: a cache hit removes 99\% of the prefix's energy when the output is short and 80--97\% when it is long. Second, energy accounting has to know about the cache: on held-out ShareGPT, agent, and RAG replays, a cache-unaware model errs by 29--39\% and cache-aware ones by 6--10\%. Third, part of the saving is handed back while the GPU waits. An A100 SXM4 holds about 30\,W above idle for 1.5--2\,s after every request, which at low load costs a request up to 40\,J, a third of what its cached prefix saves; a two-parameter term for this cuts prediction error on a second card from 19.7\% to 1.6\%. Routing decides how much is kept: on two GPUs, alternating requests between the cards cost 24--29\% more active energy than packing them onto one, and sending each request to the card that already held its prefix recovered almost all of the difference.
+\end{abstract}
+
+\section{Introduction}
+Prompts repeat. System prompts, agent tool descriptions, and retrieved documents are shared across requests, so serving engines keep the attention keys and values (the KV cache) of a shared prefix and reuse them instead of recomputing them. SGLang stores them in a radix tree over token sequences~\cite{sglang}, and vLLM matches hashed blocks of tokens~\cite{vllm}. The two engines run the same model computation and differ only in how cached prefixes are stored and found; Section~\ref{sec:rq1} measures the same saving per reused token on both. API providers pass part of the saving on: a cached input token is commonly billed at about 10\% of a fresh one~\cite{openai,anthropic}.
+
+Consider one request from a retrieval workload: a 5{,}400-token document followed by a short question. On an A100 it costs about 175\,J of GPU energy if the document is read from scratch, 61\,J if the document is already cached, and about 84\,J if it is cached but requests arrive only once a second (Section~\ref{sec:hold}). The request and its answer are the same each time, yet the energy differs by a factor of three. An estimate based on token counts alone, the kind used for energy-aware scheduling~\cite{wilkinshc}, sees none of this. That matters because cached tokens are not a corner case. In the agent and RAG workloads measured here, 85--95\% of prompt tokens are served from the cache, and a study of a large provider's traces finds reuse in single-turn as well as multi-turn requests~\cite{kvwild}. What a cached token costs therefore decides most of what such a workload costs, for the operator planning power for a cluster, the team reporting a product's carbon footprint, and the router choosing which GPU serves a request. The price says a tenth of a fresh token. This paper asks whether that holds in energy: is a cached token worth it?
+
+Existing measurements do not answer it. Several studies report energy with a prefix cache on and off~\cite{zine,prefixbench,moreira,hashrope}. That gives one number per workload, and it mixes two things: what reuse saves, and what it costs to have a cache enabled at all. None gives the energy of a cached token itself. None says whether a model that attributes energy to requests needs a separate cost for cached tokens. And none says how much of the saving survives outside a benchmark, where requests arrive with gaps between them and are spread over several GPUs.
+
+This paper measures it directly. Every workload runs under three conditions on an A100 with SGLang: the cache disabled (\textsc{Off}), the cache enabled but every prefix new (\textsc{Miss}), and the cache enabled with the prefix reused (\textsc{Hit}). \textsc{Hit} against \textsc{Miss} isolates what reuse saves, and \textsc{Miss} against \textsc{Off} isolates what an enabled cache costs. Energy comes from the GPU's own cumulative counter, and every response reports how many of its tokens came from the cache, so a run that does not match its condition is discarded. The study covers more than 460{,}000 requests on two 7--8B models, with checks on a second engine, on 14B and 32B models, and on other GPUs. Three questions organize it.
+
+\textbf{RQ1.} How much GPU energy does reusing a cached prefix actually save?
+
+\textbf{RQ2.} Does an accounting model with an explicit cached-token cost predict energy better than cache-unaware, pricing-inspired, and FLOP-informed baselines?
+
+\textbf{RQ3.} How much of that saving does a deployment keep, once requests arrive with gaps between them and are routed across GPUs?
+
+The answer to the title is yes, and by more than the price suggests. Recomputing a prefix token costs about 20\,mJ on a 7B model; reading it from the cache costs 0.08\,mJ, under 0.4\%, and switching the cache on costs nothing measurable. Three things then decide what that is worth to a request. The first is the length of the answer. Every output token still has to read the prefix, cached or not, so a hit removes 99\% of the prefix's energy when the answer is short and 80--97\% when it is long. The second is the accounting. A model that ignores the cache mispredicts the energy of held-out workloads by 29--39\%, while one that counts only the work actually done is within 6--10\%.
+
+The third came from the one workload those models could not predict, a RAG workload at one request per second. The missing energy had nothing to do with the cache. After each request the A100 keeps drawing about 30\,W above idle for up to two seconds before it settles, and at one request per second it never settles. At low load this costs a request up to 40\,J, a third of what its cached prefix saves, so part of the saving is handed back while the GPU waits. Where requests are sent decides how much. On two GPUs, alternating requests between the cards cost 24--29\% more energy than packing them onto one, half of it because each card then has to read every document itself, and sending each request to the card that already held its prefix recovered almost all of the difference.
+
+The contributions are:
+\begin{itemize}
+\item \textbf{What a cached token costs.} A three-condition measurement that separates the saving of reuse from the cost of an enabled cache shows that a cached prefix token costs under 0.4\% of a recomputed one on 7--8B models and under 1\% up to 32B, on two engines (Sections~\ref{sec:conditions}--\ref{sec:rq1}).
+\item \textbf{What that saves a request.} The share of a request's energy that reuse removes depends on output length and load, not on prefix length; the common 10\% price is conservative for short outputs and about right for long ones (Section~\ref{sec:rq1}).
+\item \textbf{How to account for it.} Per-request energy accounting must be cache-aware, but it needs no measured cached-token cost: counting the prefill work actually executed predicts held-out workloads within 6--10\%, against 29--39\% for a cache-unaware model (Section~\ref{sec:rq2}).
+\item \textbf{What a deployment keeps of it.} The power an A100 holds after each request takes back up to a third of the saving at low load. A two-parameter term captures it and carries over to another card (19.7\% to 1.6\% error), and a two-GPU experiment shows that routing by prefix keeps the saving (Section~\ref{sec:hold}).
+\end{itemize}
+The harness, analysis code, and all result files are at \url{https://github.com/Aagam-Bothara/prefix-cache-energy}.
+
+\section{Related Work}
+\label{sec:related}
+\textbf{Energy of LLM inference.} Samsi et al.~\cite{samsi} benchmark LLaMA inference energy on V100 and A100 GPUs, Luccioni et al.~\cite{luccioni} compare energy per inference across task types, the ML.ENERGY benchmark~\cite{mlenergy} and TokenPowerBench~\cite{tokenpowerbench} standardize such measurements, and Fernandez et al.~\cite{fernandez} measure how serving optimizations change energy. None of these varies prefix reuse across requests.
+
+\textbf{Token-based energy models and attribution.} Wilkins et al.~\cite{wilkinshc} model energy as a function of input and output tokens. SweetSpot~\cite{sweetspot} and Vellaisamy et al.~\cite{vellaisamy} refine the form, the latter as a fixed term plus a term per output token. The SIMPLE law~\cite{simple} adds a context-times-output term, the same structure as the $d$ term of Eq.~\ref{eq:acct}, and derives from its model that caching would remove 93\% of prefill energy. JouleShare~\cite{jouleshare} shows that token-proportional attribution misallocates energy within a batch, and Power Containers~\cite{powercontainers} is the classic per-request attribution on servers. This paper measures the cached-token cost instead of deriving it, tests a cache-aware model on held-out workloads, and adds a term for the time between requests.
+
+\textbf{Prefix caching and its energy.} SGLang~\cite{sglang} and vLLM~\cite{vllm} reuse KV state for shared prefixes; Prompt Cache~\cite{promptcache}, CacheGen~\cite{cachegen}, CacheBlend~\cite{cacheblend}, Preble~\cite{preble}, and Mooncake~\cite{mooncake} extend reuse to prompt modules, storage, RAG, routing, and clusters, and a production study characterizes how much reuse real workloads have~\cite{kvwild}. These systems are evaluated on latency and throughput. Five studies report energy with the cache on and off: Zine et al.~\cite{zine} (vLLM on A100s, effect sizes per task), PrefixBench~\cite{prefixbench} (24--31\% less energy per request on an H100 with an 8{,}192-token prefix), Moreira et al.~\cite{moreira} (29\% less GPU energy for ReAct agents), Hashrope~\cite{hashrope} (up to 278$\times$ less energy per generated token at 131K--524K-token prefixes on A100s), and GreenCache~\cite{greencache} (carbon-aware cache sizing). All compare cache settings at the level of a request or a workload. None reports the energy of a cached token relative to a recomputed one, separates the cost of an enabled cache from the saving of reuse, or builds a cache-aware accounting model; those are RQ1 and RQ2.
+
+\textbf{Energy-aware serving.} Patel et al.~\cite{patel} characterize LLM power and evaluate frequency locking and power capping. DynamoLLM~\cite{dynamollm}, throttLL'eM~\cite{throttllem}, $\mu$-Serve~\cite{muserve}, VoltanaLLM~\cite{voltana}, and AdaptShift~\cite{adaptshift} scale GPU frequency while work is running, and TAPAS~\cite{tapas} and Festina~\cite{festina} place or consolidate work to save power. throttLL'eM argues that LLM inference ``rarely reach[es] idle states,'' so race-to-idle cannot help. That holds for long generations; Section~\ref{sec:hold} shows that short RAG and agent requests at 1 request/s leave the GPU quiet for 38--72\% of the time.
+
+\textbf{Power after work ends.} That a GPU keeps drawing elevated power after its work ends is known. Burtscher et al.~\cite{burtscher} saw a Tesla K20 hold an ``active idle'' level for about 3.5\,s and named the result tail energy. Patel et al.~\cite{patelcal} report that an RTX~6000 stays at maximum frequency for about 20\,s after use and that an A100 with a model loaded stays there indefinitely. Vadari~\cite{parkingtax} measures 26--67\,W of extra idle power whenever a CUDA context exists, and Lei et al.~\cite{lei} find that such ``execution-idle'' time accounts for 10.7\% of the energy of a 756-GPU cluster and that concentrating load on fewer GPUs saves energy. LLM-PowerTrace~\cite{powertrace} shows energy per request falling as the arrival rate rises, and Wilkins et al.~\cite{wilkins} model power across arrival rates. What this paper adds is the short hold on the A100 SXM4, which sampling at 1\,Hz or slower~\cite{lei,parkingtax} cannot resolve: its duration, its cost per request, a two-parameter model term validated on another card, and the observation that it appears only on GPUs that lower their clock when idle (Section~\ref{sec:cause}). Velicka et al.~\cite{velicka} measure commanded A100 frequency changes at 5--16\,ms on average, so a hold of over a second is a driver policy, not a hardware limit.
+
+\textbf{GPU power telemetry.} Yang et al.~\cite{yang} show that on A100 and H100 GPUs the reported power averages only the last 25\,ms of every 100\,ms. They evaluate the power readings, not the cumulative energy counter that this project reads at the boundaries of windows of at least 30\,s; Section~\ref{sec:limits} tests the counter directly. Fahad et al.~\cite{fahad} found average errors of 10--12\% for the on-board sensor of an older GPU against external meters, and PowerSensor3~\cite{powersensor} is the kind of external instrument this study lacks.
+
+\section{Experimental Conditions}
+\label{sec:conditions}
+The usual way to measure a cache is to switch it on and off. For a prefix cache that mixes three things: whether the cache is enabled, whether a request's prefix is actually found in it, and side effects of the switch itself. This section separates them with three conditions (Table~\ref{tab:cond}, Fig.~\ref{fig:conditions}), so that the energy of a cached token can be read from a single comparison. The KV cache that a request uses for its own decoding stays on throughout; only reuse across requests changes.
+
+\begin{table}[t]
+\caption{Measurement conditions. $L$ = shared-prefix length; last column is the expected \texttt{cached\_tokens} per request. Every window, in every condition, starts with one excluded warm-up request.}
+\label{tab:cond}
+\centering
+\footnotesize
+\begin{tabular}{@{}lllc@{}}
+\toprule
+Name & Radix cache & Prefix contents & Expected \\
+\midrule
+\textsc{Off}  & disabled & identical across requests & 0 \\
+\textsc{Miss} & enabled  & first token unique per request & 0 \\
+\textsc{Hit}  & enabled  & identical; warm-up inserts it & $L$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{diagram_conditions.pdf}
+\caption{The three conditions. \textsc{Hit} vs.\ \textsc{Miss} isolates the value of reuse; \textsc{Miss} vs.\ \textsc{Off} isolates the cost of the cache being enabled.}
+\label{fig:conditions}
+\end{figure}
+
+\textbf{What reuse saves: \textsc{Hit} against \textsc{Miss}.} Both run on the same server process with the same settings and the same number of tokens. The only difference is whether the prefix is found in the cache, so the gap between them is the saving from reuse and nothing else. I report it as a discount,
+\begin{equation}
+D(L) = \frac{E_{\textsc{miss}}(L) - E_{\textsc{hit}}(L)}{E_{\textsc{miss}}(L) - E_{\textsc{miss}}(0)},
+\label{eq:d}
+\end{equation}
+where $E$ is the mean active GPU energy per request, with the suffix length, the output length, and the number of concurrent requests held fixed, and $E_{\textsc{miss}}(0)$ is the same request with the prefix removed. The denominator is the energy the prefix adds when it is recomputed, and the numerator is how much of that a hit removes. $D=1$ means a cached prefix is free, and a price of 10\% corresponds to $D\approx0.9$. I also report the energy saved per reused token, $(E_{\textsc{miss}}(L)-E_{\textsc{hit}}(L))/L$.
+
+\textbf{What an enabled cache costs: \textsc{Miss} against \textsc{Off}.} The difference $\Delta_{\text{on}}(L)=E_{\textsc{miss}}(L)-E_{\textsc{off}}(L)$ is what the cache costs when nothing is reused: inserting, matching, and evicting prefixes. It is a possible reason for the energy increases Zine et al.~\cite{zine} saw in some of their cache-on cases.
+
+\textbf{Keeping everything else equal.} Four things could differ between the conditions without being asked to, so each is pinned. (1) \emph{Scheduling.} With the cache disabled, SGLang silently switches from its cache-aware scheduling policy to first-come-first-served (\texttt{\_validate\_and\_adjust\_policy}), so \textsc{Off} and \textsc{Hit} would otherwise run two different schedulers. I set first-come-first-served everywhere. (2) \emph{Token counts.} Requests are sent as token IDs with no chat template, and each suffix starts with a token unique to that request, so nothing is cached by accident. (3) \emph{Work per request.} Every request generates exactly the requested number of output tokens (\texttt{ignore\_eos}, greedy decoding), with the same prefill chunk size, page size 1, and CUDA graphs on. (4) \emph{Cache state.} The cache is flushed before every window, and every window starts with one warm-up request that is not counted; in \textsc{Hit} this is the request that puts the prefix in the cache.
+
+\textbf{Checking every request.} SGLang reports for each response how many prompt tokens came from the cache (\texttt{cached\_tokens}). A window is kept only if every response matches the expected value in Table~\ref{tab:cond}. In all 1{,}016 synthetic windows of the main sweeps (463{,}572 requests, both models, GPUs, and engines), every request matched, as did every window of the later sessions in Section~\ref{sec:hold}.
+
+\section{Measurement Setup}
+\label{sec:setup}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{diagram_pipeline.pdf}
+\caption{The measurement pipeline. Energy is read from the GPU's cumulative counter at window boundaries; the optional trace sampler was added for Section~\ref{sec:hold}.}
+\label{fig:pipeline}
+\end{figure*}
+
+\textbf{From the counter to joules per request.} A load generator keeps $c$ requests in flight at all times (a closed loop) for one \emph{window}: a measurement run of at least 40 requests and 30\,s (10 requests for 512-token outputs at $c{=}1$, where one request takes 5--6\,s). The GPU keeps a cumulative energy counter, which NVML exposes, and the harness reads it at the start and the end of the window (Fig.~\ref{fig:pipeline}). \emph{Active} energy is that total minus idle power times the window's duration, where idle power is measured for 60\,s with the model loaded before each block of windows. Dividing by the number of requests gives the active energy per request, which is the quantity reported throughout. The order of windows is randomized, and each window logs the GPU's clock, temperature, power limit, and any other processes on the card. The same harness drives vLLM~0.11.0, and it can replay recorded workloads in an open loop, where requests arrive on a schedule (fixed-rate or Poisson) whether or not earlier ones have finished.
+
+\textbf{Platform.} Chameleon Cloud had no A100 free in late October and its GPUs were reserved Nov 8--15, so the study runs on rented whole RunPod A100 80\,GB SXM4 GPUs (SGLang 0.5.21). All energy is GPU energy from NVML; CPU, host memory, and the rest of the server are not measured. In every A100 session, NVML's energy counter agreed with its instantaneous power reading at idle to within 0.5\,W. Clocks and power limit cannot be locked on a rented pod, so both are logged per window, and a fixed reference window opens every session. RunPod's A100 SXM4 pods come with either a 400\,W or a 500\,W limit; all A100 results below are from 400\,W cards (a Qwen3 session on a 500\,W card, with a 60.8\,J reference window, was rerun). Models: Qwen2.5-7B-Instruct and Qwen3-8B, BF16. Other GPUs: an A40 (48\,GB) and an H100 SXM.
+
+\textbf{Options added for Section~\ref{sec:hold}}, all off by default: a pause after each response (\texttt{-{}-think}), several Zipf-weighted shared prefixes with one warm-up each (\texttt{-{}-prefixes}), a 20\,ms trace of the energy counter, power reading, and SM clock (\texttt{-{}-trace}), and prefixes taken from real text instead of random token IDs (\texttt{-{}-source text}). Tracing changed the reference window's energy by 0.1\%.
+
+\textbf{Statistics.} Confidence intervals for window means are 95\% $t$-intervals with Welch degrees of freedom, with the delta method for $D$; three windows per cell are too few for a bootstrap. Fitted coefficients and the hold parameters use a bootstrap over windows. RQ2 has one primary comparison (explicit vs.\ cache-unaware), tested with an exact paired sign-flip test over replay blocks; the other comparisons are exploratory and reported with unadjusted $p$-values.
+
+\textbf{Changes from the proposal.} RQ1, RQ2, the baselines, and the accounting equation are unchanged. RQ3 was added after the midterm, when the RAG discrepancy pointed at the time between requests. The platform moved from Chameleon Cloud to RunPod for the reason above, and RunPod has no A30, so the second GPU is an A40. Qwen3-8B replaces Llama-3.1-8B-Instruct (close in size, no gated-model access). NVML's energy counter is read directly instead of through llmtrace, which samples power and supports only vLLM. Section~\ref{sec:hold} was added after the midterm, in response to the feedback to test whether GPU clock behavior between requests explains the RAG discrepancy.
+
+\section{RQ1: The Value of Reuse}
+\label{sec:rq1}
+
+This section answers RQ1 in three steps: what a cached token costs, how much of a request that saves, and whether the answer holds on other models, engines, and GPUs.
+
+\textbf{How small a difference can be trusted.} Within a session, the reference \textsc{Miss} window ($L{=}2048$, out 1, $c{=}1$) varied by 0.3--0.9\% (CV of active energy per request); session means stayed within 45.4--45.9\,J (Qwen2.5) and 50.0--50.4\,J (Qwen3) across the 400\,W sessions of the main sweeps.
+
+\begin{table*}[t]
+\caption{$D(L)$ across output length and concurrency: Qwen2.5-7B, A100 (400\,W), mean of 3 windows per condition. $^\dagger$Not resolved: 10-request windows and 512 decode tokens leave CIs as wide as [0.49, 0.90] ($L{=}2048$). The out\,=\,512, $c{=}4$ cell ran in a separate session; a repeat at $L\le1024$ (4 windows) gave 0.903 {\scriptsize[0.70, 1.10]} and 0.859 {\scriptsize[0.77, 0.94]}.}
+\label{tab:grid}
+\centering
+\footnotesize
+\begin{tabular}{@{}rccccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{out 1} & \multicolumn{3}{c}{out 128} & \multicolumn{3}{c}{out 512} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+$L$ & $c{=}1$ & $c{=}4$ & $c{=}16$ & $c{=}1$ & $c{=}4$ & $c{=}16$ & $c{=}1^\dagger$ & $c{=}4$ & $c{=}16$ \\
+\midrule
+512  & 0.986 & 0.982 & 0.989 & 0.843 & 0.924 & 0.949 & n.r. & 0.795 & 0.903 \\
+1024 & 0.993 & 0.990 & 0.990 & 0.908 & 0.918 & 0.968 & n.r. & 0.973 & 0.921 \\
+2048 & 0.992 & 0.994 & 0.993 & 0.889 & 0.948 & 0.962 & n.r. & 0.933 & 0.915 \\
+4096 & 0.994 & 0.996 & 0.995 & 0.909 & 0.949 & 0.966 & n.r. & 0.865 & 0.903 \\
+8192 & 0.995 & 0.996 & 0.996 & 0.914 & 0.960 & 0.969 & n.r. & 0.872 & 0.913 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_a_discount.pdf}
+\caption{The discount $D(L)$ for 1, 128, and 512 output tokens at three concurrency levels (Qwen2.5-7B, A100). Bars are 95\% CIs. The dashed line is the $D\approx0.9$ that 10\% pricing implies.}
+\label{fig:discount}
+\end{figure*}
+
+\textbf{A cached token costs under 0.4\% of a recomputed one.} With 1-token outputs, where nearly all the work is reading the prompt, $E_{\textsc{miss}}$ grows from 15.6\,J ($L{=}512$) to 172.3\,J ($L{=}8192$) while $E_{\textsc{hit}}$ stays at 6.7--7.4\,J, so $D$ rises from 0.986 [0.980, 0.992] to 0.995 [0.995, 0.996] (Table~\ref{tab:grid}, first column; Fig.~\ref{fig:discount}, left). The saving is far outside the 0.9\% noise floor at every $L$. A price of 10\%~\cite{openai,anthropic} corresponds to $D\approx0.9$. The measured values are well above that: a cached token cost about 0.08\,mJ, against about 20\,mJ for a recomputed one. The 20\,mJ is physically plausible. A fresh token needs about 14\,GFLOP of arithmetic ($2\times6.5$\,B parameters, plus attention). At the A100's peak rate of 312\,TFLOPS and these windows' 310\,W of active power, that would cost about 14\,mJ, and at $L\ge2048$ the windows ran at 62--70\% of the peak rate.
+
+\textbf{The share saved depends on output length.} A hit skips reading the prefix once. But every output token still has to look back at the prefix, and that costs the same in \textsc{Hit} and \textsc{Miss}. So with longer outputs a hit removes a smaller share: $D$ falls to 0.84--0.97 at 128 output tokens and 0.80--0.97 at 512. The energy saved per reused token does not change (0.016--0.028\,J in every cell); $D$ shrinks only because the rest of the request grows. In the terms of Eq.~\ref{eq:acct} (Section~\ref{sec:rq2}), reuse saves $(a-b)L$ while recomputing the prefix costs $aL + d\,n_{\text{out}}L$, so $D\approx a/(a+d\,n_{\text{out}})$, roughly independent of $L$. With the fitted $a$ and $d$, pooled over all loads, $D$ drops below 0.9 beyond about 200 output tokens on Qwen2.5 and 110 on Qwen3. Load matters as well, although $c_k$ cancels out of the formula. With more requests in flight the decoding part of a request gets about three times cheaper while the saving per reused token barely changes, so at 128 output tokens $D$ is 0.84--0.91 at $c{=}1$ and 0.95--0.97 at $c{=}16$. Measured $D$ was below 0.9 only at 128 tokens with $c{=}1$ and 512 with $c{=}4$.
+
+\textbf{Where the saving comes from.} Mostly time, not power: at $L{=}8192$ with 1-token outputs, \textsc{Miss} and \textsc{Off} drew about 397\,W at about 1260\,MHz and \textsc{Hit} about 363\,W at the full 1410\,MHz, but each request finished far sooner. With 128 or 512 output tokens, all conditions held 1410\,MHz at 345--394\,W.
+
+\textbf{Enabling the cache costs nothing.} In the first sweep, \textsc{Miss} and \textsc{Off} ran on two separate server processes, and $\Delta_{\text{on}}$ stayed within $+2.7\%$ of $E_{\textsc{off}}$. To tell a real cost from the effect of restarting a server, cache-on and cache-off servers then alternated over 8 rounds in ABBA order, each a fresh server with its own idle measurement (Welch $t$-intervals over round means), at $L\in\{0, 2048, 8192\}$ with (out 1, $c{=}1$) and (out 128, $c{=}4$). $|\Delta_{\text{on}}|$ was at most 0.1\% on SGLang and 0.3\% on vLLM, and every 95\% CI on both engines includes zero. So the saving from turning caching on is the saving from reuse, and the earlier +2.7\% was most likely a restart effect. Filling the cache is free too: with 128- or 512-token outputs at $c{=}1$, the \textsc{Hit} warm-up request that inserts the prefix cost within 1\% of a \textsc{Miss} warm-up at the same $L$ (1532 vs.\ 1533\,J at $L{=}8192$, out 512). A cached prefix therefore pays for itself the first time it is reused.
+
+\textbf{Does it hold elsewhere?} The same measurement was repeated on a second model, a second GPU, a second engine, real text, and two larger models.
+
+\textbf{Second model: Qwen3-8B.} At five load levels (out 1 at $c\in\{1,4\}$; out 128 at $c\in\{1,4,16\}$), the pattern is the same: $D$ is 0.979--0.997 with 1-token outputs and 0.80--0.96 with 128 output tokens. Each reused token saves 0.020--0.026\,J, 6--29\% more than on Qwen2.5-7B in the same cell (median 13\%).
+
+\textbf{Second GPU: A40.} At $L\in\{2048, 8192\}$ with (out 1, $c{=}1$) and (out 128, $c{=}16$), the A40's $D$ matches the A100's to within 0.003, but the joules saved per reused token are 26--36\% higher (0.024--0.029\,J), so energy constants must be fitted per GPU.
+
+\textbf{vLLM reproduction.} Following PrefixBench~\cite{prefixbench}, I sent sequential requests sharing an 8192-token prefix (3 windows of $\ge$40 requests and $\ge$30\,s) to one vLLM~0.11.0 server with prefix caching and one with \texttt{-{}-no-enable-prefix-caching}, serving Qwen2.5-7B. This single pair was not repeated, so there is no CI over servers. Cache on with reuse vs.\ off saves 97.3\% for 1-token outputs (176.2\,J $\to$ 4.7\,J per request) and 33.6\% for 128-token outputs (541.6\,J $\to$ 359.4\,J). The per-token saving (0.021\,J) and $D$ (0.995 and 0.928) match SGLang closely. PrefixBench reports 443 vs.\ 337\,J per request on an H100 (Qwen2-7B, same prefix), a 24\% saving, without stating the output length. Its model, GPU, and vLLM version all differ from this run, so the comparison is only qualitative; what carries over is the method, and what this paper adds to it is the per-token cost, the \textsc{Miss} condition, and the sweep over output length and load. This run's \textsc{Miss} vs.\ \textsc{Off} gap ($-0.4\%$ to $-1.7\%$) would echo Zine et al.~\cite{zine}, but alternating rounds put vLLM's $\Delta_{\text{on}}$ at $-0.3\%$ to $0.0\%$: most likely a restart effect too.
+
+\textbf{Real text vs.\ random token IDs.} Synthetic prefixes are random token IDs, and GPU power depends partly on the data. On an A100 not used in the sweeps above, prefixes taken from the RAG workload's LongBench documents were interleaved with random-ID prefixes in one shuffled sweep (\textsc{Miss} and \textsc{Hit}; $L\in\{2048, 8192\}$ with out 1, and $L=8192$ with out 128 at $c{=}4$; 3 windows each). Energy per request differed by at most 0.6\% (every CI within about $\pm1.5\%$), and $D$ was identical: 0.996 vs.\ 0.996 at $L{=}8192$ with 1 output token, and 0.960 vs.\ 0.958 with 128 (Fig.~\ref{fig:text}). Random token IDs do not bias the results.
+
+% results/large_2026-12-04_qwen2.5-{14b,32b} (large_model_modal.py)
+\textbf{Larger models.} A reduced sweep on Qwen2.5-14B and Qwen2.5-32B (\textsc{Miss} and \textsc{Hit} at $L\in\{0, 2048, 8192\}$, 1 and 128 output tokens, $c{=}1$, 3 windows each, on 500\,W A100 SXM4 cards) gives the same picture. Recomputing a prefix token costs 52\,mJ on the 14B model and 111\,mJ on the 32B model, against 20\,mJ at 7B, so the cost grows roughly in proportion to model size. A cached token costs 0.26\,mJ and 0.31\,mJ at $L{=}8192$, that is 0.5\% and 0.3\% of a recomputed one (0.7\% and 0.4\% at $L{=}2048$). With 1 output token, $D$ is 0.995 [0.994, 0.996] and 0.997 [0.997, 0.997] at $L{=}8192$; with 128 output tokens it is 0.90 [0.86, 0.93] and 0.94 [0.91, 0.97]. A cached token therefore costs under 1\% of a recomputed one from 7B to 32B parameters, and longer outputs lower $D$ in the same way.
+
+\textbf{Answer to RQ1.} Reusing a cached prefix saves nearly all of the prefix's energy. A cached token costs under 0.4\% of a recomputed one at 7--8B parameters and under 1\% up to 32B, on both engines, and enabling the cache costs nothing. How much of the whole request that amounts to depends on how long the output is.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_i_text_a100_qwen25.pdf}
+\caption{Energy per request for random-ID and real-text prefixes (Qwen2.5-7B, A100). Bars: \textsc{Miss}; black marks: \textsc{Hit}. The two sources differ by at most 0.6\%.}
+\label{fig:text}
+\end{figure}
+
+\section{RQ2: Accounting Models}
+\label{sec:rq2}
+RQ1 measured one request shape at a time. An operator needs the reverse: given the token counts of any request, how much energy did it use? This section builds such an accounting model in four variants that differ only in what they charge for a cached token, fits them on the synthetic windows, and tests them on workloads they have never seen.
+
+\textbf{Model.} All four variants share one form (Eq.~2 of the proposal),
+\begin{equation}
+\hat E = a\,n_{\text{fresh}} + b\,n_{\text{cached}} + c_k\,n_{\text{out}} + d\,n_{\text{out}}\,n_{\text{ctx}},
+\label{eq:acct}
+\end{equation}
+Here $n_{\text{fresh}}$ and $n_{\text{cached}}$ are the prompt tokens that were recomputed and reused, $n_{\text{out}}$ is the number of output tokens, and $n_{\text{ctx}}$ is the mean context during decoding (prompt plus half the output). So $a$ and $b$ are the costs of a fresh and a cached prompt token, $c_k$ is the cost of an output token when $k$ requests run together, and $d$ is the cost of one output token looking back at one context token. The variants differ only in the prefill part: \emph{explicit} fits $a$ and $b$ freely; \emph{cache-unaware} forces $b=a$; \emph{pricing} forces $b=0.1a$; \emph{FLOP-informed} replaces $a\,n_{\text{fresh}}+b\,n_{\text{cached}}$ by $k$ times the remaining prefill FLOPs. There is one $c_k$ for each concurrency $k$ in the fit, interpolated in $\log k$, because requests that run together share the work of each decoding step; without this term every variant errs by over 65\%. Each variant is a linear regression with no intercept: its coefficients are fitted by ordinary least squares on synthetic windows only (387 over 9 load levels for Qwen2.5, 201 over 5 for Qwen3), and it is scored by mean absolute percentage error on windows it never saw.
+
+\textbf{Held-out workloads.} ShareGPT conversations (mean prompt 684 tokens, output 257); agent requests sharing one of four $\sim$3{,}000-token tool prompts (3{,}110, 73); and RAG questions over Zipf-popular LongBench documents (5{,}493, 21). Each has 3 windows of 120 requests, replayed open-loop from an empty cache with fixed-rate and Poisson arrivals at 1 and 4 requests/s: 36 windows per model, 56--96\% of prompt tokens cached. A window's prediction sums per-request estimates, each at its own load.
+
+\begin{table}[t]
+\caption{RQ2 mean absolute error. Synthetic: leave one $L$ out; held-out: 36 replay windows per model, fitted on synthetic data. The two 156.9\% entries are a coincidence (156.86 and 156.90).}
+\label{tab:rq2}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{Qwen2.5-7B} & \multicolumn{2}{c}{Qwen3-8B} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Variant & synthetic & held-out & synthetic & held-out \\
+\midrule
+cache-unaware ($b=a$)   & 156.9\% & 29.2\% & 156.9\% & 38.9\% \\
+pricing ($b=0.1a$)      & 25.8\%  & 7.0\%  & 23.1\%  & 7.6\% \\
+FLOP-informed           & 7.0\%   & 9.3\%  & 10.2\%  & 6.1\% \\
+explicit ($a$, $b$ fit) & 9.5\%   & 10.3\% & 10.2\%  & 6.4\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Ignoring the cache is clearly wrong.} On held-out windows, explicit's error is 10.3\% vs.\ 29.2\% for cache-unaware on Qwen2.5 and 6.4\% vs.\ 38.9\% on Qwen3 (Table~\ref{tab:rq2}). Both give $p=2/512\approx0.004$, the minimum for an exact paired sign-flip test over 9 replay blocks. This is RQ2's primary comparison.
+
+\textbf{A cached token's fitted cost is near zero:} $b=-0.36$\,mJ (95\% bootstrap CI over windows [$-0.67$, $-0.10$]) against $a=20.9$\,mJ per fresh token on Qwen2.5, and $b=-0.07$\,mJ ([$-0.33$, $+0.14$]) against $a=23.4$\,mJ on Qwen3. A negative cost is unphysical (other terms likely absorb a small effect), but $|b|<2\%$ of $a$ either way, and RQ1's direct 0.08\,mJ is under 0.4\%. A cached token is much closer to free than the 10\% that API pricing commonly charges~\cite{openai,anthropic}.
+
+\textbf{The cache-aware variants are close.} On Qwen2.5, FLOP-informed beats explicit by 1.0 point ($p=0.004$) and pricing beats it by 3.3 ($p=0.020$); on Qwen3, neither difference is clear ($p=0.44$ and $0.09$). These comparisons are exploratory. FLOP-informed has no cached-token parameter yet does at least as well as fitting $b$: counting the prefill FLOPs executed suffices, so a cached token's cost need not be measured. Synthetic errors are larger because 1-token \textsc{Hit} windows cost only a few joules.
+
+\textbf{Answer to RQ2.} An accounting model has to know which prompt tokens were cached, but it does not need a separately measured cost for them: charging for the prefill work actually done is as accurate as fitting one.
+
+\textbf{One workload does not fit.} Explicit and FLOP-informed predict too little energy for RAG at 1 request/s, by 19--30\% on both models, against mostly 1--10\% on agent and ShareGPT. Pricing's charge for cached tokens happens to offset this, which is why it looks best on Qwen2.5, and adding a constant per request does not remove it. The next section finds the cause, and it changes the answer to the title's question.
+
+\section{RQ3: How Much of the Saving Is Kept}
+\label{sec:hold}
+% Data: results/a100_2026-11-10_gaps (run_gaps.sh). Analysis:
+%   python analyze_gaps.py <csv> --tag decay-rag,decay-agent --trace   (hold fit, decay)
+%   python analyze_gaps.py <csv> --tag 2x2
+%   python analyze_gaps.py <csv>_replay.csv --trace
+RQ1 and RQ2 say what a cached token saves when requests run back to back. This section asks how much of that saving a deployment keeps, starting from the one result RQ2 could not explain.
+
+\textbf{Question.} The feedback on the midterm report asked whether GPU clock behavior between requests explains the RAG gap. Two explanations fit the discrepancy. (A)~RAG reuses many cached documents, while the synthetic \textsc{Hit} windows reuse one. (B)~The GPU draws power between requests, and closed-loop training windows never contain a quiet moment.
+
+\textbf{Method.} One A100 session (400\,W) ran, for both models: pauses of 0--5\,s after RAG-shaped requests (5{,}440 cached prefix tokens, 21 output tokens) and agent-shaped ones (3{,}040, 73), 3 windows each; a $2\times2$ of 1 vs.\ 20 prefixes and no pause vs.\ 0.7\,s, 4 windows each; and traced replays of the RAG and agent workloads at 1 request/s. All 128 windows matched their expected \texttt{cached\_tokens}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_g_trace.pdf}
+\caption{GPU power during 10\,s of a RAG replay at 1 request/s (Qwen2.5-7B, A100). Shaded bands are requests in flight. Between requests the power stays about 30\,W above the 85\,W idle baseline.}
+\label{fig:trace}
+\end{figure*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_d_decay.pdf}
+\caption{Power above idle and SM clock against the time since the last request finished (pause sweeps, both models). Dashed: the hold fitted to the pause sweeps' energy.}
+\label{fig:decay}
+\end{figure}
+
+\textbf{The GPU holds power after each request.} After a request finishes, power drops within about 0.2\,s from about 330\,W to about 115\,W, roughly 30\,W above the 85\,W idle baseline, and stays there at the full 1410\,MHz clock (Fig.~\ref{fig:trace}). Between 1.5 and 2\,s after the last request it falls to idle at about 1160\,MHz (Fig.~\ref{fig:decay}). Fitting ``a quiet stretch of $g$ seconds costs $P\min(g,T)$'' to the pause sweeps gives $P=29.8$\,W [29.0, 30.8] and $T=1.36$\,s [1.28, 1.44] on Qwen2.5, and $P=29.3$\,W [28.1, 30.7] and $T=1.35$\,s [1.27, 1.43] on Qwen3 (bootstrap 95\% CIs), at most about 40\,J per gap. RAG-shaped and agent-shaped requests give the same fit (Fig.~\ref{fig:gpus}).
+
+\textbf{Why the net cost stops near 40\,J.} Integrating the trace over a pause of 2\,s or more gives about 55\,J above idle, more than the 40\,J the pause adds to a request. The difference is in the next request. After a pause long enough for the clocks to start dropping, the next request runs at about 1{,}200\,MHz on average instead of 1{,}410\,MHz. It takes the same 0.23\,s, since a request with 5{,}440 cached tokens and 21 output tokens is memory-bound, but uses about 15\,J less (45 vs.\ 61\,J on Qwen2.5, 51 vs.\ 66\,J on Qwen3). The fitted $T$ is therefore an effective duration for the net cost of a pause, which is what accounting needs; the hold itself lasts 1.5--2\,s.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_f_2x2.pdf}
+\caption{The $2\times2$ test. Top: energy per request. Bottom: effects with 95\% CIs. Twenty cached prefixes instead of one change nothing; a 0.7\,s pause adds about 21\,J.}
+\label{fig:2x2}
+\end{figure}
+
+\textbf{Many prefixes do not matter.} In the $2\times2$ (Fig.~\ref{fig:2x2}), 20 cached prefixes instead of one changed energy per request by $+0.04$\,J [$-0.40$, $+0.47$] on Qwen2.5 and $+0.15$\,J [$-0.42$, $+0.71$] on Qwen3. A 0.7\,s pause added $+21.1$\,J [18.9, 23.2] and $+20.9$\,J [18.2, 23.5], about a third of the request's 61\,J, with no interaction. Explanation (A) is ruled out.
+
+\textbf{The replays.} At 1 request/s, the RAG replay left the GPU quiet for 72\% of the time (257 of 357\,s, Qwen2.5), holding 12{,}677\,J above idle, about 35\,J per request; the agent replay was quiet 38\% of the time, about 20\,J per request. The energy left unexplained in Section~\ref{sec:rq2} was about 30 and 19\,J per request.
+
+\textbf{Accounting with a gap term.} Adding $P\min(g,T)$ for each quiet stretch of a replay window, with $P$ and $T$ from the pause sweeps only, changes held-out error as in Table~\ref{tab:gap}. RAG at 1 request/s falls from 28--30\% to 8--9\% on Qwen2.5 and from 19--20\% to about 2\% on Qwen3 (Fig.~\ref{fig:groups}). Pricing's earlier lead disappears: it was offsetting the missing gap energy. With the gap term, explicit and pricing tie on Qwen2.5 ($+0.3$ points, $p=0.49$) and explicit beats pricing on Qwen3 ($-5.7$ points, $p=0.016$); both are exploratory comparisons. Cache-unaware gets worse, since it already overpredicted.
+% python fit_accounting.py <Qwen2.5 CSVs> --load-term --heldout ... --gap-w 29.8 --gap-s 1.36
+% python fit_accounting.py --model qwen3-8b <Qwen3 CSVs> --load-term --heldout ... --gap-w 29.3 --gap-s 1.35
+
+\begin{table}[t]
+\caption{Held-out mean absolute error without and with the gap term (36 replay windows per model).}
+\label{tab:gap}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{Qwen2.5-7B} & \multicolumn{2}{c}{Qwen3-8B} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Variant & without & with & without & with \\
+\midrule
+cache-unaware ($b=a$)   & 29.2\% & 34.3\% & 38.9\% & 43.6\% \\
+pricing ($b=0.1a$)      & 7.0\%  & 4.8\%  & 7.6\%  & 9.5\% \\
+FLOP-informed           & 9.3\%  & 4.2\%  & 6.1\%  & 3.6\% \\
+explicit ($a$, $b$ fit) & 10.3\% & 5.2\%  & 6.4\%  & 3.9\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_c_heldout_groups.pdf}
+\caption{Prediction error of the explicit model by held-out workload and arrival rate, without and with the gap term. Bars are group means; circles are individual windows. Below zero means the model underpredicts.}
+\label{fig:groups}
+\end{figure*}
+
+\textbf{Card-to-card variation.} The Nov 10 session replayed the same RAG and agent windows (fixed arrivals, 1 request/s) that the Oct 29 held-out runs used on two other A100s. Identical windows differed by $-7.2$ to $+8.1$\,J per request, 2--5\%. Most of the Oct 29 Qwen3 agent windows ran on a card that used 6--8\,J per request less on exactly those windows, which explains why the gap term overpredicts them (mean $+3.3\%$). Any model fitted on one card has an error floor of a few percent on another.
+
+\subsection{Out-of-Sample Tests on Other Cards}
+% results/{a100,h100,a40}_2026-11-10_followup (run_gaps.sh with STAGES), Qwen2.5-7B only.
+A second session ran three pods at once, each on a card not used before: an A100 (400\,W), an H100 SXM (700\,W), and an A40 (300\,W), all serving Qwen2.5-7B. All windows matched their expected \texttt{cached\_tokens}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_k_rate_test.pdf}
+\caption{The rate test on a second A100: measured energy per RAG request (3 windows, 95\% CI) against the explicit model without and with the gap term.}
+\label{fig:rate}
+\end{figure}
+
+\textbf{The rate test.} On the new A100, the RAG workload was replayed at 0.5, 1, 2, and 3 requests/s (3 windows each, 84--87\% of prompt tokens cached). Measured energy fell from 114\,J per request at 0.5/s to 91, 74, and 64\,J (Fig.~\ref{fig:rate}). Explicit accounting without the gap term underpredicts by 39, 24, 11, and 5\%, a mean error of 19.7\%; with the gap term fitted on the other A100's pause sweeps (29.8\,W, 1.36\,s), it predicts 110, 91, 73, and 64\,J, a mean error of 1.6\% (FLOP-informed: 1.6\%; pricing: 13.1\%; cache-unaware: 62.7\%). The model, the gap term, and the test windows come from three different sessions and two different cards.
+% python fit_accounting.py <Qwen2.5 CSVs> --load-term --heldout results/a100_2026-11-10_followup/results_a100_replay.csv --gap-w 29.8 --gap-s 1.36
+
+\textbf{The hold on a second A100.} The new card's pause sweeps give $P=29.9$\,W [28.0, 31.7] and $T=1.41$\,s [1.29, 1.53], against 29.8\,W and 1.36\,s on the first; its reference window ran 2\% lower (44.9--45.1 vs.\ 45.7--46.2\,J), in line with the card-to-card variation above.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_j_gap_gpus.pdf}
+\caption{Extra energy per request against the pause after each response, on four cards. Lines are the fitted $P\min(g,T)$. Two A100s and both models agree; the H100 and A40 show no hold.}
+\label{fig:gpus}
+\end{figure}
+
+\textbf{Other GPUs have no hold, but idle higher.} The H100 idled at 124\,W and the A40 at 114\,W, both at their maximum SM clock (1{,}980 and 1{,}740\,MHz), and neither lowered its clock between requests. On the H100, power returned to the idle level within about 0.2\,s of a request, and a pause of up to 5\,s added at most 1.7\,J; the gap-term fit is indistinguishable from zero (Fig.~\ref{fig:gpus}). The A40 sat a near-constant 7\,W above its idle reading through every pause with no decay, which looks like the idle baseline drifting as the card warmed rather than a hold. The A100's hold is the cost of its deeper idle state (85\,W at about 1{,}160\,MHz), which it enters only after 1.5--2\,s of quiet; the H100 and A40 skip the toll but pay a higher floor all the time. The gap term is therefore a constant of the card configuration, like the other energy constants (Section~\ref{sec:cause} shows how it varies). Back to back, the same RAG request cost 45\,J on the H100, 61\,J on the A100, and 105\,J on the A40.
+
+\subsection{Where the Hold Comes From}
+\label{sec:cause}
+% results/hold_check_2026-12-01 (hold_check.py through hold_check_modal.py, plus one RunPod pod)
+How widely this cost applies depends on whether the hold belongs to the serving engine, the model, or the GPU. The tests above all ran SGLang, so they cannot separate the serving engine from the GPU. A further test removes the engine. A PyTorch process runs matrix multiplications for 0.3 or 1.0\,s and then leaves the GPU alone for 7\,s, while the energy counter, power, and SM clock are read every 50\,ms; eight bursts of each length are averaged (\texttt{hold\_check.py}). It ran on ten GPU configurations at two providers, one card each (Table~\ref{tab:breadth}).
+
+\begin{table}[t]
+\caption{Synthetic-load test: idle state with a process loaded, and what happens after a burst of work. ``None'': the clock stays at its idle value and power shows no step.}
+\label{tab:breadth}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrlll@{}}
+\toprule
+GPU & Limit & Idle & Hold & Clock after \\
+ & (W) & (W at MHz) & & 1.9\,s (MHz) \\
+\midrule
+T4                         & 70  & 26 at 648   & 6\,W    & 1516 $\to$ 630 \\
+L4                         & 72  & 32 at 2040  & none    & 2040 \\
+A10G                       & 300 & 59 at 1710  & none    & 1710 \\
+L40S                       & 350 & 80 at 2520  & none    & 2520 \\
+A100 PCIe 80\,GB           & 300 & 85 at 1410  & none    & 1410 \\
+A100 SXM4 40\,GB           & 400 & 60 at 1095  & 17\,W   & 1410 $\to$ 1095 \\
+A100 SXM4 80\,GB$^\dagger$ & 400 & 83 at 1140  & 28\,W   & 1410 $\to$ 1140 \\
+A100 SXM4 80\,GB$^\dagger$ & 500 & 73 at 1140  & 17\,W   & 1410 $\to$ 1140 \\
+\quad boost disabled$^\dagger$ & 500 & 63 at 210 & 16--30\,W & 1410 $\to$ 210 \\
+H100                       & 700 & 121 at 1980 & none    & 1980 \\
+H200                       & 700 & 124 at 1980 & none    & 1980 \\
+\bottomrule
+\multicolumn{5}{@{}l}{$^\dagger$RunPod, driver 595.112.07. Others: Modal, driver 620.70.06.}
+\end{tabular}
+\end{table}
+
+\textbf{The hold is the GPU's, not the engine's.} With no serving engine, every A100 SXM4 kept its 1{,}410\,MHz clock for 1.9\,s after a burst and then stepped down, at two providers and under two driver versions. To compare like with like, one 400\,W card ran three measurements in a row (\texttt{run\_hold\_same\_card.sh}): the synthetic load alone held 27--28\,W above idle; the synthetic load with an idle SGLang server loaded held 27--29\,W; and SGLang's own pause sweep gave $P=27.5$\,W [23.3, 30.0] and $T=1.28$\,s [1.11, 1.56], with the trace falling at 1.98\,s. The hold is the same whatever runs.
+
+\textbf{Its power depends on the card; its duration does not.} The hold lasted 1.9\,s on every A100 SXM4, but its power was 27--30\,W on the three 400\,W RunPod cards on which it was measured and 17\,W on a 500\,W RunPod card and on a 40\,GB card at Modal, whose idle levels were also lower (73 and 60\,W against 83--85\,W). The gap term's $T$ therefore carries over between cards, while $P$ has to be measured for each card configuration; the rate test in Section~\ref{sec:hold} transferred because both cards were 400\,W cards from one provider.
+
+\textbf{It appears only where the clock drops.} The T4 behaves like the A100 SXM4 on a smaller scale: about 6\,W for 1.9\,s, with its clock falling from 1{,}516 to about 630\,MHz. The L4, A10G, L40S, H100, H200, and the PCIe version of the A100 kept their full clock for the whole 7\,s and showed no step, as the A40 and H100 did under SGLang. The hold is therefore the price of a lower idle state: a GPU that lowers its clock when idle waits about 2\,s before doing so, and one that does not lower it has no hold but idles higher. This also reconciles the reports that an A100 stays at full frequency indefinitely~\cite{patelcal,parkingtax}. The PCIe card does, at 85\,W, close to the 80\,W at 1{,}410\,MHz in~\cite{parkingtax}; the SXM4 settles near 1{,}150\,MHz, which~\cite{parkingtax} also lists for that variant.
+
+\textbf{A driver switch lowers the floor but keeps the hold.} Setting \texttt{CUDA\_DISABLE\_PERF\_BOOST=1}, which~\cite{parkingtax} uses to recover idle power, lowered the idle of a 500\,W A100 SXM4 from 73\,W at 1{,}140\,MHz to 63\,W at 210\,MHz, but the clock still stayed high for 1.9\,s after each burst. Under SGLang on the 400\,W card, the switch lowered idle from 84 to 64\,W while power during the hold stayed at about 112\,W, so the hold became larger relative to idle: the pause sweep gave $P=39$\,W and $T=2.4$\,s, up to 94\,J for a long pause against 35\,J without the switch. Counting idle power, energy per request was unchanged for pauses up to 2\,s and 7\% lower at 5\,s (497 against 535\,J). The switch therefore helps only when gaps are much longer than the hold. Locking the clock with \texttt{nvidia-smi -lgc} was refused at both providers.
+
+\textbf{Larger models do not change it.} With Qwen2.5-14B and 32B loaded on 500\,W cards, power after a RAG-shaped request stayed 18--20\,W above idle until 1.98\,s and then fell, the same step as with the 7B model and the synthetic load on that card type. Because these requests cost 116 and 251\,J each, the hold is a smaller share of them, and the fitted net cost is less certain ($P=17.5$\,W [8.9, 20.2] and 12.5\,W [8.4, 13.1], about 20\,J at most).
+
+\textbf{Fast sensor polling removes the idle state.} Reading NVML every 7\,ms or faster kept the A100 SXM4 at 1{,}410\,MHz and 91\,W for as long as the polling ran. At 10\,ms the hold stretched to 2.4\,s; at 15\,ms and slower it was unaffected. The traces in this paper sampled every 20\,ms. A monitoring agent that polls quickly would hide the hold and raise idle power by about 18\,W, which may be one reason reports of the A100's idle behavior differ; that was not tested against those setups.
+
+\subsection{What It Means for Serving}
+For one RAG request served alone (61\,J and 0.23\,s back to back), the measured hold gives
+\begin{equation}
+E(\lambda) = 60.6 + 29.8\,\min\!\left(\tfrac{1}{\lambda} - 0.229,\; 1.36\right)\ \text{J}
+\label{eq:rate}
+\end{equation}
+at $\lambda$ evenly spaced requests per second (Fig.~\ref{fig:serving}). Below about 0.63 requests/s every request pays the full 40\,J, about a third of the 114\,J its cached document saves; above about 4.4 requests/s the next request arrives before the GPU goes quiet and the cost disappears.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_h_rate.pdf}
+\caption{Energy per RAG request against arrival rate. Lines: Eq.~\ref{eq:rate} for each model. Filled points: back-to-back requests with a pause (all hits). Open points: RAG replays on the second A100, which include some misses.}
+\label{fig:serving}
+\end{figure}
+
+\subsection{Routing on Two GPUs}
+\label{sec:route}
+% results/route_2026-12-04 (route_experiment.py through route_modal.py)
+To measure the consequence directly, two A100 SXM4 cards each ran an SGLang server with Qwen2.5-7B, and the RAG workload was replayed at a fixed total rate while a router chose a card for each request (\texttt{route\_experiment.py}). There were four policies. \emph{Spread} alternates between the cards. \emph{Affinity} picks the card from a hash of the prompt's first 256 tokens, so each document is cached on one card only. \emph{Pack} sends everything to one card while the other stays loaded. \emph{Pack with spill} uses the second card only when the first has two requests in flight. Each 120-request window ran all four policies back to back, in random order, at 1 and 2 requests/s, and both cards' energy counters were read over the same window. There were six windows: the three held-out RAG windows on a pair of 500\,W cards, and three newly generated ones on a pair of 400\,W cards. Both pairs lower their clock when idle.
+
+\begin{table}[t]
+\caption{Two-GPU routing on the RAG workload: active energy per request, share of prompt tokens served from the cache, and 95th-percentile latency (means of 6 windows on two pairs of cards).}
+\label{tab:route}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{1 request/s} & \multicolumn{3}{c}{2 requests/s} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Policy & J & cached & p95 (s) & J & cached & p95 (s) \\
+\midrule
+spread          & 103.4 & 75\% & 0.70 & 95.2 & 75\% & 0.69 \\
+affinity        & 86.0  & 85\% & 0.64 & 79.1 & 85\% & 0.75 \\
+pack with spill & 83.7  & 85\% & 0.62 & 76.0 & 84\% & 0.78 \\
+pack            & 83.7  & 85\% & 0.64 & 73.9 & 85\% & 0.81 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Packing saves a fifth of the energy, for two reasons.} Spreading cost 19.7\,J per request more than packing at 1 request/s [18.4, 21.0] and 21.3\,J more at 2 requests/s [20.2, 22.3] (paired over the six windows), so packing saved 19\% and 22\% of active energy (Table~\ref{tab:route}); the two pairs of cards agreed within 1.3\,J. About half of that is the cache. Alternating between cards makes each card read every document once, which lowered the cached share of prompt tokens from 85\% to 75\% and added about 520 recomputed tokens per request, roughly 11\,J at the fitted 20.9\,mJ per token. The other 9--10\,J is the longer gap each card sees between its requests.
+
+\textbf{Routing by prefix recovers almost all of it.} Affinity keeps both cards in use but was only 2.3\,J [1.0, 3.6] above packing at 1 request/s and 5.2\,J [4.3, 6.2] above it at 2 requests/s. It avoids the duplicate caching, and because a few documents are popular it also concentrates most requests on one card, which shortens the gaps. Packing raised 95th-percentile latency at 2 requests/s from 0.69 to 0.81\,s with the median unchanged at 0.18\,s; the spill rule gave 0.78\,s for 2\,J more.
+
+\textbf{A decode-heavy workload.} On the agent workload (3{,}110 prompt tokens and about 70 output tokens per request; three windows on a pair of 40\,GB cards), spreading cost 41\,J more than packing at 1 request/s [27, 56] and 50\,J more at 2 requests/s [37, 63], which is 21\% and 33\% of active energy. Here the cache explains little: the cached share was 92\% against 95\%, about 2\,J. Affinity was itself 24--29\,J above packing. Most of the saving comes from requests overlapping on one card. These requests run for 0.4--3\,s, so a packed card batches their decoding, which the load term $c_k$ of Eq.~\ref{eq:acct} makes cheaper per token, and it sees shorter gaps as well. Latency was the same under every policy (95th percentile 3.1--3.2\,s).
+
+\textbf{With idle power counted.} On the RAG workload, packing saved 8\% and 13\% of the two cards' total energy per request with the spare card left on, and 36--37\% and 33--34\% if the spare card is released. Lei et al.~\cite{lei} and Festina~\cite{festina} report savings from consolidation at cluster scale; this experiment separates three mechanisms behind such savings for LLM serving: duplicate caching, gaps, and lost batching.
+
+\textbf{Answer to RQ3.} A deployment keeps all of a cached token's saving only when its GPUs stay busy and each request reaches the GPU that already holds its prefix. With gaps between requests, an A100 hands back up to 40\,J per request. With requests spread over cards without regard to their prefix, about a fifth of the energy is lost again. Routing by prefix avoids most of both.
+
+\section{Discussion}
+\label{sec:discussion}
+\textbf{Is a cached token worth it?} Yes, and the price understates it. A cached token costs under 0.4\% of a recomputed one in GPU energy, far below the 10\% commonly charged. Pricing may cover costs this study does not measure, such as the memory a cached prefix occupies, so the gap is not evidence of overcharging; it does mean a price ratio should not be used as an energy model. The pricing variant's good midterm result was an accident of two errors cancelling.
+
+\textbf{What an accounting model needs.} It must know which prompt tokens were cached (29--39\% error otherwise), but it does not need a measured cached-token cost: charging for the prefill FLOPs actually executed did as well as fitting one. On GPUs that hold power after a request, it also needs a gap term, and someone has to be charged for that quiet time. This paper charges it to the request that precedes it; other conventions are possible, and the choice matters most at low load.
+
+\textbf{Using the model in practice.} A low held-out error does not by itself make the model deployable. Measurement sets its floor: run-to-run noise is 0.3--0.9\% and identical windows differ by 2--5\% between cards, so an error below a few percent on one card would not carry over to another. Its constants belong to a card configuration and a model; $P$ alone ranged from 17 to 30\,W across A100 SXM4 cards, so each configuration needs its own pause sweep, which takes about 15 minutes. The energy counter's scale is unverified against an external meter, and the model covers GPU energy only. A deployment would calibrate per card type, check the counter against a meter once, and run the model in shadow against the counter to catch drift after a driver or model change.
+
+\textbf{Load and placement.} Eq.~\ref{eq:rate} is per GPU. On A100s, spreading a low request rate across several GPUs makes each request pay the hold, while concentrating it on fewer GPUs does not; so routing that sends requests to the GPU already holding their prefix saves energy twice, once through cache hits and once through shorter gaps. Section~\ref{sec:route} measures both on two cards: each accounts for about half of the 19--22\% that packing saves on the RAG workload. On GPUs without the hold only the first effect applies. Doing this on a larger pool with production arrival patterns, and measuring what it costs to fetch a cached prefix from host memory or another machine instead of recomputing it, are natural next steps.
+
+\section{Limitations}
+\label{sec:limits}
+\textbf{Scope of the energy.} Only GPU energy is measured; CPU, memory, and the rest of the host are not. Active energy subtracts a deep-idle baseline measured after 60\,s of rest, so the hold counts as work caused by serving; charging it to requests is a definitional choice.
+
+\textbf{Rented hardware.} Clocks and power limits cannot be locked on a rented GPU (the command was refused at both providers), so the hold could not be switched off to confirm its cause directly; the synthetic-load test and the driver switch in Section~\ref{sec:cause} are indirect evidence. That test covers one card per configuration with a synthetic load. The hold's power differs between A100 SXM4 cards (17--30\,W), for reasons this study does not identify, so its value on an unmeasured card is unknown. Behavior may also depend on driver or provider settings beyond the two drivers seen here. Card-to-card variation of 2--5\% on identical windows sets an error floor for any model fitted on one card and used on another.
+
+\textbf{Telemetry.} The energy counter and both power readings update every 100\,ms on the A100 (its ``instant'' reading equals the regular one, while on the H100 the regular reading is a 1\,s average), so the first 0.1\,s after a request is smeared and is left out of the hold estimates. Yang et al.~\cite{yang} found that the power reading covers only part of each update period. To test whether the energy counter shares this, I ran a square-wave load on a separately rented A100 (SXM4) and H100 and shifted only its timing against the counter's update clock, in ten steps, twice (\texttt{counter\_check.py}); the true energy is the same at every shift. With the load locked to the update period, the A100's power reading ranged from 110 to 494\,W depending on the shift, while the counter's reading stayed within 2.8\% (1.7\% for a control period that cannot lock). For a load shaped like the 1~request/s replay (0.27\,s busy every ten updates), the counter stayed within 1.7\% on the A100 and 2.5\% on the H100, with no repeatable dependence on the shift. The H100's counter did vary by 7\% with the shift when the load was locked to its update period, which no workload here is. Partial sampling therefore does not bias the fixed-rate replays by more than about 1\%. The counter's absolute scale was not checked against an external meter; most results here are differences or ratios on one card, where a constant offset or scale error cancels.
+
+\textbf{Workloads.} One model family (Qwen), with the full sweeps at 7--8\,B parameters and only a reduced one at 14\,B and 32\,B; prefixes up to 8{,}192 tokens; BF16 weights. Synthetic windows never batch hits with misses; the replays do, but that effect is not isolated. The out\,=\,512, $c{=}1$ cells are not resolved. The vLLM comparison used a single server pair, and the rate test covers one workload. The routing experiment uses two cards at a time, two workloads, one model, and three to six windows per policy and rate.
+
+\section{Conclusion}
+A cached token is worth it. It costs under 0.4\% of the GPU energy of a recomputed one (under 1\% up to 32B parameters), far less than the 10\% it is commonly billed at, and enabling the cache costs nothing measurable. What a deployment gets from that depends on three things. Output length sets the share of a request that is saved, from about 0.99 of the prefix's energy for short outputs to 0.80--0.97 for long ones. Accounting has to be cache-aware, and counting executed FLOPs is sufficient. And the GPU must not be left waiting: an A100 SXM4 holds about 30\,W for 1.5--2\,s after each request, which at low load takes back up to 40\,J per request, a third of the saving. This applies to every GPU tested that lowers its clock when idle; those that do not idle higher instead. A two-parameter term captures the hold and carries over to another card and to unseen arrival rates within 1.6\%. Sending each request to the GPU that already holds its prefix keeps both the cache's saving and short gaps: on two cards it came within 2--5\,J per request of packing everything onto one. The energy a cached token saves is therefore decided as much by when and where requests arrive as by the cache itself.
+
+\section*{Use of AI Tools}
+Claude (Anthropic) was used to help structure and draft this report, check SGLang's scheduling code for cache-dependent behavior, edit language, search for related work, write and debug parts of the measurement harness, analysis, and figure scripts (including a mock server for testing them), and launch and monitor the rented GPU sessions that ran those scripts. All numbers come from this project's own runs, and the result files are in the repository.
+
+\begin{thebibliography}{12}
+\footnotesize
+\bibitem{sglang} L. Zheng \emph{et al.}, ``SGLang: Efficient execution of structured language model programs,'' in \emph{Proc. NeurIPS}, vol. 37, 2024.
+\bibitem{openai} OpenAI, ``API pricing,'' \url{https://openai.com/api/pricing/}, accessed Oct. 2026.
+\bibitem{anthropic} Anthropic, ``Prompt caching,'' Claude API documentation, \url{https://platform.claude.com/docs/en/build-with-claude/prompt-caching}, accessed Oct. 2026.
+\bibitem{zine} N. Zine \emph{et al.}, ``Attention to detail: Evaluating energy, performance, and accuracy trade-offs across vLLM configurations,'' arXiv:2607.09172v2, 2026.
+\bibitem{prefixbench} O. Shewale, D. Kumar, and D. K. Yadav, ``PrefixBench-H100: Characterizing prefix reuse and time-to-first-token in H100 LLM serving,'' arXiv:2609.19657, 2026.
+\bibitem{samsi} S. Samsi \emph{et al.}, ``From words to watts: Benchmarking the energy costs of large language model inference,'' in \emph{Proc. IEEE HPEC}, 2023.
+\bibitem{patel} P. Patel, E. Choukse, C. Zhang, \'I. Goiri, B. Warrier, N. Mahalingam, and R. Bianchini, ``Characterizing power management opportunities for LLMs in the cloud,'' in \emph{Proc. ASPLOS}, 2024.
+\bibitem{dynamollm} J. Stojkovic, C. Zhang, \'I. Goiri, J. Torrellas, and E. Choukse, ``DynamoLLM: Designing LLM inference clusters for performance and energy efficiency,'' in \emph{Proc. HPCA}, 2025.
+\bibitem{throttllem} A. K. Kakolyris, D. Masouros, P. Vavaroutsos, S. Xydis, and D. Soudris, ``throttLL'eM: Predictive GPU throttling for energy efficient LLM inference serving,'' in \emph{Proc. IEEE HPCA}, 2025.
+\bibitem{wilkins} G. Wilkins, F. Kazhamiaka, and R. Rajagopal, ``From servers to sites: Compositional power trace generation of LLM inference for infrastructure planning,'' arXiv:2603.18383, 2026.
+\bibitem{yang} Z. Yang, K. Adamek, and W. Armour, ``Accurate and convenient energy measurements for GPUs: A detailed study of NVIDIA GPU's built-in power sensor,'' in \emph{Proc. SC}, 2024. Preprint title: ``Part-time power measurements: nvidia-smi's lack of attention,'' arXiv:2312.02741.
+\bibitem{velicka} D. Velicka, O. Vysocky, and L. Riha, ``Methodology for GPU frequency switching latency measurement,'' arXiv:2502.20075, 2025.
+\bibitem{luccioni} A. S. Luccioni, Y. Jernite, and E. Strubell, ``Power hungry processing: Watts driving the cost of AI deployment?'' in \emph{Proc. ACM FAccT}, 2024.
+\bibitem{mlenergy} J.-W. Chung \emph{et al.}, ``The ML.ENERGY benchmark: Toward automated inference energy measurement and optimization,'' in \emph{Proc. NeurIPS Datasets and Benchmarks}, 2025.
+\bibitem{tokenpowerbench} C. Niu \emph{et al.}, ``TokenPowerBench: Benchmarking the power consumption of LLM inference,'' in \emph{Proc. AAAI}, 2026.
+\bibitem{fernandez} J. Fernandez \emph{et al.}, ``Energy considerations of large language model inference and efficiency optimizations,'' in \emph{Proc. ACL}, 2025.
+\bibitem{wilkinshc} G. Wilkins, S. Keshav, and R. Mortier, ``Offline energy-optimal LLM serving: Workload-based energy models for LLM inference on heterogeneous systems,'' in \emph{Proc. HotCarbon}, 2024.
+\bibitem{sweetspot} H. Pizzini Cavagna \emph{et al.}, ``SweetSpot: An analytical model for predicting energy efficiency of LLM inference,'' in \emph{Proc. ACM/SPEC ICPE}, 2026.
+\bibitem{vellaisamy} P. Vellaisamy, V. Lam, S. Blanton, and J. P. Shen, ``Characterization of request and token energy costs for LLM inference workloads on GPU platforms,'' arXiv:2608.28044, 2026, to appear in \emph{Proc. IEEE IISWC}.
+\bibitem{simple} H. Pizzini Cavagna, A. Proia, D. Cesarini, Z. Kiziltan, and A. Bartolini, ``The SIMPLE law for energy cost of LLM inference,'' arXiv:2611.03330, 2026.
+\bibitem{jouleshare} Q. Luo, K. Li, Z. Wang, D. Wang, and Y. Chen, ``Request-level energy attribution for batched LLM serving,'' arXiv:2608.00026, 2026.
+\bibitem{powercontainers} K. Shen, A. Shriraman, S. Dwarkadas, X. Zhang, and Z. Chen, ``Power containers: An OS facility for fine-grained power and energy management on multicore servers,'' in \emph{Proc. ASPLOS}, 2013.
+\bibitem{vllm} W. Kwon \emph{et al.}, ``Efficient memory management for large language model serving with PagedAttention,'' in \emph{Proc. SOSP}, 2023.
+\bibitem{promptcache} I. Gim \emph{et al.}, ``Prompt Cache: Modular attention reuse for low-latency inference,'' in \emph{Proc. MLSys}, 2024.
+\bibitem{cachegen} Y. Liu \emph{et al.}, ``CacheGen: KV cache compression and streaming for fast large language model serving,'' in \emph{Proc. ACM SIGCOMM}, 2024.
+\bibitem{cacheblend} J. Yao \emph{et al.}, ``CacheBlend: Fast large language model serving for RAG with cached knowledge fusion,'' in \emph{Proc. EuroSys}, 2025.
+\bibitem{preble} V. Srivatsa, Z. He, R. Abhyankar, D. Li, and Y. Zhang, ``Preble: Efficient distributed prompt scheduling for LLM serving,'' in \emph{Proc. ICLR}, 2025.
+\bibitem{mooncake} R. Qin \emph{et al.}, ``Mooncake: Trading more storage for less computation, a KVCache-centric architecture for serving LLM chatbot,'' in \emph{Proc. USENIX FAST}, 2025.
+\bibitem{kvwild} J. Wang \emph{et al.}, ``KVCache cache in the wild: Characterizing and optimizing KVCache cache at a large cloud provider,'' in \emph{Proc. USENIX ATC}, 2025.
+\bibitem{moreira} R. Moreira \emph{et al.}, ``Energy-aware agentic orchestration for multi-site service deployment,'' arXiv:2610.14793, 2026, to appear in \emph{Proc. IEEE FNWF}.
+\bibitem{hashrope} M. Syed, A. Alsulami, and M. Silaghi, ``Hashrope: A persistent data structure for mechanisms of LLM context management,'' arXiv:2610.16144, 2026, to appear in \emph{Proc. IEEE ICTAI}.
+\bibitem{greencache} Y. Tian, D. Sun, Y. Ding, and S. Liu, ``Cache your prompt when it's green: Carbon-aware caching for large language model serving,'' arXiv:2505.23970, 2026.
+\bibitem{muserve} H. Qiu \emph{et al.}, ``Power-aware deep learning model serving with $\mu$-Serve,'' in \emph{Proc. USENIX ATC}, 2024.
+\bibitem{voltana} J. Yu, A. Taneja, J. Lin, and M. Zhang, ``VoltanaLLM: Energy-efficient and SLO-aware disaggregated LLM serving via adaptive frequency control and state-space routing,'' arXiv:2509.04827, 2025.
+\bibitem{adaptshift} Y. Cui \emph{et al.}, ``AdaptShift: Reducing GPU energy in LLM serving under changing loads and variable clock transition delays,'' arXiv:2611.41045, 2026.
+\bibitem{tapas} J. Stojkovic \emph{et al.}, ``TAPAS: Thermal- and power-aware scheduling for LLM inference in cloud platforms,'' in \emph{Proc. ASPLOS}, 2025.
+\bibitem{festina} T. Wang, G. Rattihalli, A. Dhakal, L. Shangguan, and D. Milojicic, ``Energy-aware scheduling for serverless LLM serving on shared GPUs,'' arXiv:2606.30391, 2026.
+\bibitem{burtscher} M. Burtscher, I. Zecena, and Z. Zong, ``Measuring GPU power with the K20 built-in sensor,'' in \emph{Proc. Workshop on General Purpose Processing Using GPUs (GPGPU-7)}, 2014.
+\bibitem{patelcal} P. Patel, Z. Gong, S. Rizvi, E. Choukse, P. Misra, T. Anderson, and A. Sriraman, ``Towards improved power management in cloud GPUs,'' \emph{IEEE Comput. Archit. Lett.}, 2023.
+\bibitem{parkingtax} S. S. Vadari, ``The model parking tax: Configuration-induced idle power in GPU LLM inference serving,'' arXiv:2605.23918v2, 2026.
+\bibitem{lei} Y. Lei \emph{et al.}, ``The energy cost of execution-idle in GPU clusters,'' arXiv:2604.04745, 2026.
+\bibitem{powertrace} J. Wang \emph{et al.}, ``LLM-PowerTrace: A dataset of time-resolved GPU power traces for AI compute,'' arXiv:2610.38315, 2026.
+\bibitem{fahad} M. Fahad, A. Shahid, R. R. Manumachu, and A. Lastovetsky, ``A comparative study of methods for measurement of energy of computing,'' \emph{Energies}, vol. 12, no. 11, 2019.
+\bibitem{powersensor} S. van der Vlugt \emph{et al.}, ``PowerSensor3: A fast and accurate open source power measurement tool,'' in \emph{Proc. IEEE ISPASS}, 2025.
+\end{thebibliography}
+
+\end{document}

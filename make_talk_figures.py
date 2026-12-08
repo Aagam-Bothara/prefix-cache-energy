@@ -479,9 +479,53 @@ def fig_serving():
     save(fig, "serving")
 
 
+# ================================================================== routing on two GPUs
+ROUTE_FILES = [os.path.join(mf.ROOT, "results", d, "results_route.csv")
+               for d in ("route_2026-12-04", "route_2026-12-04_rag_seed1")]
+ROUTE_POLICIES = [("spread", "alternate", GREY), ("affinity", "by\nprefix", BLUE),
+                  ("pack-spill", "pack,\nspill", LIGHT), ("pack", "pack", LIGHT)]
+
+
+def fig_routing():
+    """Active energy per RAG request under four routing policies on two A100s, at 1 and 2 requests/s."""
+    import csv
+    print("\n[routing] two A100 SXM4 cards, RAG workload, Qwen2.5-7B")
+    cells = defaultdict(list)
+    for path in ROUTE_FILES:
+        with open(path, newline="") as f:
+            for r in csv.DictReader(f):
+                if r["tag"].startswith("route"):
+                    cells[(r["policy"], float(r["rate"]))].append(float(r["active_j_per_req"]))
+    # The comparison is paired within each window, so the bars carry no interval of their own: the
+    # spread between windows is much larger than the uncertainty of the difference between policies.
+    fig, ax = new(1100, 620)
+    w = 0.2
+    ticks, labels = [], []
+    for gi, rate in enumerate((1.0, 2.0)):
+        for j, (pol, label, col) in enumerate(ROUTE_POLICIES):
+            v = cells[(pol, rate)]
+            xi = gi * 1.05 + (j - 1.5) * (w + 0.025)
+            m = mean(v)
+            ax.bar(xi, m, w, color=col, zorder=3)
+            note(ax, xi, m + 4.5, f"{m:.0f} J", ha="center", weight="semibold")
+            ticks.append(xi)
+            labels.append(label)
+            print(f"  {pol:10s} {rate:g}/s: {m:6.1f} J  n={len(v)}")
+        note(ax, gi * 1.05, 124, f"{rate:g} request{'s' if rate > 1 else ''} per second", ha="center", color=MUTED,
+             fontsize=13.5)
+    ax.set_xticks(ticks, labels)
+    ax.set_xlim(-0.55, 1.6)
+    ax.set_ylim(0, 132)
+    ax.grid(axis="x", visible=False)
+    ax.tick_params(axis="x", length=0, labelsize=12)
+    ax.set_ylabel("GPU energy per request (J)")
+    save(fig, "routing")
+
+
+
 FIGS = {"rq1_energy": fig_rq1_energy, "rq1_discount": fig_rq1_discount, "rq2_variants": fig_rq2_variants,
         "puzzle": fig_puzzle, "2x2": fig_2x2, "trace": fig_trace, "decay": fig_decay, "sweep": fig_sweep,
-        "rate_test": fig_rate_test, "gpus": fig_gpus, "serving": fig_serving}
+        "rate_test": fig_rate_test, "gpus": fig_gpus, "serving": fig_serving, "routing": fig_routing}
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
